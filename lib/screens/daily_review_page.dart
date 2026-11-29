@@ -58,6 +58,19 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
 
   final List<DailyReviewQueueItem> _queue = [];
   int _currentIndex = 0;
+  int? _historyIndex;
+  final Map<int, String?> _previousAnswers = {};
+  ({
+    String? option,
+    Set<String> options,
+    bool submitted,
+    bool revealed,
+    DateTime start,
+    String eventId,
+  })?
+  _currentDraft;
+  int get _visibleIndex => _historyIndex ?? _currentIndex;
+  bool get _viewingHistory => _historyIndex != null;
   int _initialTotalCount = 0;
 
   // 当前题目作答交互状态
@@ -164,6 +177,11 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
       _queue.addAll(session.allItems);
       _initialTotalCount = _queue.length;
       _currentIndex = 0;
+      _historyIndex = null;
+      _currentDraft = null;
+      _previousAnswers.clear();
+      _sessionNewCount = 0;
+      _sessionReviewCount = 0;
       _loading = false;
       _resetQuestionState();
     }
@@ -202,7 +220,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
     if (item == null) return;
     try {
       final notes = await NoteService.instance.getLocalNotes(item.questionId);
-      if (mounted && _currentItem?.questionId == item.questionId) {
+      if (mounted && identical(_currentItem, item)) {
         setState(() {
           _currentNotes = notes;
         });
@@ -217,8 +235,40 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
   }
 
   DailyReviewQueueItem? get _currentItem {
-    if (_currentIndex < 0 || _currentIndex >= _queue.length) return null;
-    return _queue[_currentIndex];
+    if (_visibleIndex < 0 || _visibleIndex >= _queue.length) return null;
+    return _queue[_visibleIndex];
+  }
+
+  void _moveInHistory(int step) {
+    final index = _visibleIndex + step;
+    if (_submitting || index < 0 || index > _currentIndex) return;
+    setState(() {
+      _currentDraft ??= (
+        option: _selectedOption,
+        options: Set.of(_selectedOptions),
+        submitted: _isAnswerSubmitted,
+        revealed: _isAnswerRevealed,
+        start: _questionStartTime,
+        eventId: _reviewEventId,
+      );
+      _historyIndex = index < _currentIndex ? index : null;
+      _resetQuestionState();
+      if (_viewingHistory) {
+        _selectedOption = _previousAnswers[index];
+        _selectedOptions.addAll(_selectedOption?.split('') ?? []);
+        _isAnswerSubmitted = _currentItem?.itemType != ReviewItemType.flashcard;
+        _isAnswerRevealed = _isAnswerSubmitted;
+      } else {
+        final draft = _currentDraft!;
+        _currentDraft = null;
+        _selectedOption = draft.option;
+        _selectedOptions.addAll(draft.options);
+        _isAnswerSubmitted = draft.submitted;
+        _isAnswerRevealed = draft.revealed;
+        _questionStartTime = draft.start;
+        _reviewEventId = draft.eventId;
+      }
+    });
   }
 
   void _selectChoice(String key, {required bool isMulti}) {
@@ -257,6 +307,22 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
       return KeyEventResult.ignored;
     }
 
+    if (event.logicalKey == LogicalKeyboardKey.backspace && _visibleIndex > 0) {
+      _moveInHistory(-1);
+      return KeyEventResult.handled;
+    }
+    if (_viewingHistory) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+        _moveInHistory(1);
+        return KeyEventResult.handled;
+      }
+      if (item.itemType == ReviewItemType.flashcard &&
+          _matchesShortcut(ShortcutAction.submitAnswer, event)) {
+        _flashcardKey.currentState?.flip();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     if (_canRate) {
       for (final action in ShortcutConfig.actionsByPriority) {
         final rating = _reviewRatings[action];
@@ -275,7 +341,10 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
         !question.isSubjective &&
         question.option != null) {
       final options = QuestionDetailController.getOptionJson(question);
-      final index = ShortcutConfig.resolveOptionIndex(event.logicalKey, options);
+      final index = ShortcutConfig.resolveOptionIndex(
+        event.logicalKey,
+        options,
+      );
       final option = index == null ? null : options[index];
       if (option is Map) {
         _selectChoice(
@@ -347,7 +416,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
   /// 提交并进入下一题
   Future<void> _onRatingSelected(ReviewRating rating) async {
     final item = _currentItem;
-    if (item == null || _submitting) return;
+    if (item == null || _submitting || _viewingHistory) return;
     setState(() => _submitting = true);
     try {
       final elapsed = DateTime.now().difference(_questionStartTime).inSeconds;
@@ -365,6 +434,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
       );
 
       if (!mounted) return;
+      _previousAnswers[_currentIndex] = _selectedOption;
 
       // 同一ID的所有副本共用最新调度状态，Again回排的预测与持久化一致。
       for (var i = 0; i < _queue.length; i++) {
@@ -443,7 +513,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
   /// 斩题/斩卡处理：直接标记为已斩且已完全掌握，跳过后续复习
   Future<void> _handleCutQuestion() async {
     final item = _currentItem;
-    if (item == null || _submitting) return;
+    if (item == null || _submitting || _viewingHistory) return;
     final isFlashcard = item.itemType == ReviewItemType.flashcard;
 
     final confirmed = await showDialog<bool>(
@@ -511,7 +581,20 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
         appBar: AppBar(
           title: Text(isFlashcard ? '今日闪卡记忆' : '今日记忆卡片'),
           actions: [
-            if (_currentItem != null)
+            IconButton(
+              tooltip: '上一张（Backspace）',
+              icon: const Icon(Icons.chevron_left_rounded),
+              onPressed: _visibleIndex > 0 && !_loading && !_submitting
+                  ? () => _moveInHistory(-1)
+                  : null,
+            ),
+            if (_viewingHistory)
+              IconButton(
+                tooltip: '下一张（→）',
+                icon: const Icon(Icons.chevron_right_rounded),
+                onPressed: () => _moveInHistory(1),
+              ),
+            if (_currentItem != null && !_viewingHistory)
               IconButton(
                 tooltip: isFlashcard ? '熟练斩卡' : '熟练斩题',
                 icon: const Icon(Icons.content_cut_rounded),
@@ -556,6 +639,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
 
     final item = _currentItem!;
     final question = item.question;
+    final inset = math.max(16.0, (MediaQuery.sizeOf(context).width - 1040) / 2);
 
     return Column(
       children: [
@@ -565,7 +649,8 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
         // 题目主展示区
         Expanded(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            key: ValueKey(_visibleIndex),
+            padding: EdgeInsets.fromLTRB(inset, 12, inset, 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -575,6 +660,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
                     key: _flashcardKey,
                     queueItem: item,
                     enable3DAnimation: _enableFlashcard3DFlip,
+                    initialBackVisible: !_viewingHistory && _isAnswerRevealed,
                     onFlipped: (isBack) {
                       setState(() {
                         _isAnswerRevealed = isBack;
@@ -647,7 +733,15 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
         AnimatedSize(
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeOutCubic,
-          child: _canRate
+          child: _viewingHistory
+              ? Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: TextButton(
+                    onPressed: () => _moveInHistory(1),
+                    child: const Text('回看模式 · 下一张'),
+                  ),
+                )
+              : _canRate
               ? _buildRatingBar(item, theme, scheme)
               : const SizedBox.shrink(),
         ),
@@ -788,7 +882,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
               ],
               const Spacer(),
               Text(
-                '${_currentIndex + 1} / ${_queue.length}',
+                '${_visibleIndex + 1} / ${_queue.length}',
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: scheme.primary,
@@ -1148,9 +1242,7 @@ class _DailyReviewPageState extends State<DailyReviewPage> {
               ),
               padding: const EdgeInsets.symmetric(vertical: 13),
             ),
-            onPressed: _selectedOptions.isEmpty
-                ? null
-                : _submitChoices,
+            onPressed: _selectedOptions.isEmpty ? null : _submitChoices,
             child: Text(
               _selectedOptions.isEmpty
                   ? '请勾选选项（多选题）'

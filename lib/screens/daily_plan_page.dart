@@ -36,6 +36,7 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
   DailyReviewSummary? _summary;
   Map<String, int> _forecast = {};
   String _lastLoadedDay = '';
+  int _reviewCardRevision = 0;
 
   @override
   void initState() {
@@ -103,6 +104,11 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
         title: const Text('每日复习计划'),
         actions: [
           IconButton(
+            tooltip: '卡片管理',
+            icon: const Icon(Icons.style_outlined),
+            onPressed: () => _openFlashcardDeck(context),
+          ),
+          IconButton(
             tooltip: '记忆量化与遗忘曲线统计',
             icon: const Icon(Icons.insights_rounded),
             onPressed: () => DailyRetentionAnalyticsDialog.show(context, service: _service),
@@ -119,6 +125,7 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
                 children: [
                   // 1. 顶部打卡核心操作卡片
                   DailyReviewCard(
+                    key: ValueKey(_reviewCardRevision),
                     service: _service,
                     onSessionCompleted: _loadData,
                   ),
@@ -236,7 +243,7 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
                     foregroundColor: scheme.primary,
                   ),
                   icon: const Icon(Icons.style_rounded, size: 16),
-                  label: const Text('闪卡卡包'),
+                  label: const Text('卡片管理'),
                   onPressed: () => _openFlashcardDeck(context),
                 ),
               ],
@@ -249,11 +256,7 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
                   '${summary.poolWrongCount}',
                   Colors.red.shade700,
                   scheme,
-                  onTap: () => _openUserQuestions(
-                    context,
-                    UserQuestionsType.mistake,
-                    poolType: 'wrong',
-                  ),
+                  onTap: () => _openFlashcardDeck(context, showWrongMemory: true),
                 ),
                 const SizedBox(width: 6),
                 _buildStatPill(
@@ -349,9 +352,13 @@ class _DailyPlanPageState extends State<DailyPlanPage> with WidgetsBindingObserv
     return Expanded(child: pill);
   }
 
-  Future<void> _openFlashcardDeck(BuildContext context) async {
-    final modified = await FlashcardDeckDialog.show(context);
-    if (modified == true && mounted) {
+  Future<void> _openFlashcardDeck(
+    BuildContext context, {
+    bool showWrongMemory = false,
+  }) async {
+    await FlashcardDeckPage.open(context, showWrongMemory: showWrongMemory);
+    if (mounted) {
+      setState(() => _reviewCardRevision++);
       _loadData();
     }
   }

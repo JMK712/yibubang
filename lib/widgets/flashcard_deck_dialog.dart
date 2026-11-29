@@ -8,25 +8,20 @@ import '../repositories/question_search_repository.dart';
 import '../repositories/spaced_review_repository.dart';
 import 'app_markdown.dart';
 import 'flashcard_edit_dialog.dart';
+import 'wrong_memory_list.dart';
 
-/// 闪卡卡包管理页面与控制器（移动端作为全屏页面，桌面端自适应居中模态卡片）
+/// 每日计划的自制闪卡与错题记忆管理。
 class FlashcardDeckPage extends StatefulWidget {
-  const FlashcardDeckPage({super.key});
+  const FlashcardDeckPage({super.key, this.showWrongMemory = false});
 
-  /// 唤起卡包管理（移动端新页面跳转，桌面端自适应模态卡片）
-  static Future<bool?> open(BuildContext context) {
-    if (isDesktopLayout(context)) {
-      return pushAdaptiveModalPage<bool>(
-        context,
-        desktopConstraints: const BoxConstraints(maxWidth: 840, maxHeight: 820),
-        builder: (_) => const FlashcardDeckPage(),
+  final bool showWrongMemory;
+
+  static Future<bool?> open(BuildContext context, {bool showWrongMemory = false}) =>
+      Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => FlashcardDeckPage(showWrongMemory: showWrongMemory),
+        ),
       );
-    } else {
-      return Navigator.of(context).push<bool>(
-        MaterialPageRoute(builder: (_) => const FlashcardDeckPage()),
-      );
-    }
-  }
 
   /// 保持旧命名兼容调用
   static Future<bool?> show(BuildContext context) => open(context);
@@ -43,6 +38,7 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
   bool _isSearching = false;
+  late bool _showWrongMemory = widget.showWrongMemory;
 
   bool _loading = true;
   List<CustomFlashcard> _allCards = [];
@@ -75,11 +71,7 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
       final cards = await _spacedRepo.getAllFlashcards();
       final itemIds = cards.map((c) => c.id).toList();
 
-      final itemMap = <String, SpacedReviewItem>{};
-      for (final id in itemIds) {
-        final it = await _spacedRepo.getItem(id);
-        if (it != null) itemMap[id] = it;
-      }
+      final itemMap = await _spacedRepo.getItems(itemIds);
 
       // 提取动态标签列表（去重、排序）
       final tagsSet = <String>{};
@@ -234,7 +226,8 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
     final scheme = theme.colorScheme;
     final isDesktop = isDesktopLayout(context);
 
-    final showSearchField = _isSearching || _searchController.text.isNotEmpty;
+    final showSearchField = !_showWrongMemory &&
+        (_isSearching || _searchController.text.isNotEmpty);
 
     return Scaffold(
       appBar: AppBar(
@@ -245,9 +238,9 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('闪卡卡包管理'),
-                  const SizedBox(width: 8),
-                  Container(
+                  const Text('卡片管理'),
+                  if (!_showWrongMemory) const SizedBox(width: 8),
+                  if (!_showWrongMemory) Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     decoration: BoxDecoration(
                       color: scheme.surfaceContainerHighest,
@@ -289,7 +282,24 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
           icon: Icon(isDesktop ? Icons.close_rounded : Icons.arrow_back_rounded),
           onPressed: () => Navigator.of(context).pop(_hasModified),
         ),
-        actions: [
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(52),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('自制闪卡')),
+                ButtonSegment(value: true, label: Text('错题记忆')),
+              ],
+              selected: {_showWrongMemory},
+              onSelectionChanged: (selection) {
+                _searchFocusNode.unfocus();
+                setState(() => _showWrongMemory = selection.single);
+              },
+            ),
+          ),
+        ),
+        actions: _showWrongMemory ? null : [
           IconButton(
             tooltip: showSearchField ? '取消搜索' : '搜索闪卡',
             icon: Icon(showSearchField ? Icons.close_rounded : Icons.search_rounded),
@@ -316,7 +326,9 @@ class _FlashcardDeckPageState extends State<FlashcardDeckPage> {
           ),
         ],
       ),
-      body: Column(
+      body: _showWrongMemory
+          ? WrongMemoryList(onChanged: () => _hasModified = true)
+          : Column(
         children: [
           const SizedBox(height: 8),
 

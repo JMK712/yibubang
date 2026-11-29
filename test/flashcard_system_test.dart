@@ -260,7 +260,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // 验证卡包头部与列表项
-      expect(find.text('闪卡卡包管理'), findsOneWidget);
+      expect(find.text('卡片管理'), findsOneWidget);
+      expect(find.text('错题记忆'), findsOneWidget);
       expect(find.text(card1.front), findsOneWidget);
       expect(find.text(card2.front), findsOneWidget);
 

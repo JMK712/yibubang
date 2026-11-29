@@ -169,6 +169,77 @@ class SpacedReviewRepository {
     return SpacedReviewItem.fromMap(rows.first);
   }
 
+  Future<Map<String, SpacedReviewItem>> getItems(List<String> ids) async {
+    if (ids.isEmpty) return {};
+    final rows = await ChunkedQueryExecutor.queryIn(
+      db: await _getExecutor(),
+      table: 'SpacedReviewItem',
+      column: 'item_id',
+      values: ids,
+    );
+    return {
+      for (final row in rows)
+        row['item_id'] as String: SpacedReviewItem.fromMap(row),
+    };
+  }
+
+  Future<void> setQuestionMemoryPaused(
+    String id, {
+    required bool paused,
+    Database? database,
+  }) async {
+    final db = database ?? await _dbHelper.database;
+    await db.transaction((tx) async {
+      final questions = await tx.query(
+        'Question',
+        columns: ['cut_question', 'status'],
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      final question = questions.firstOrNull;
+      final cut = question?['cut_question']?.toString();
+      final existing = await getItem(id, tx);
+      if (question == null ||
+          cut == '1' ||
+          cut == 'cutted' ||
+          question['status'] == 3 ||
+          existing?.state == ReviewState.mastered ||
+          existing?.itemType == ReviewItemType.flashcard) {
+        throw StateError('此题当前无法调整复习安排');
+      }
+      final plan = await getOrCreateActivePlan(tx);
+      if (!paused &&
+          !plan.sourceTypes.any(const {'all', 'wrong', 'collected', 'note'}.contains)) {
+        throw StateError('请先在复习计划中启用题库题目来源');
+      }
+      final item = existing ?? SpacedReviewItem(itemId: id);
+      final extra = {...?item.extra};
+      if (!paused && extra['suspension_reason'] == 'cut') {
+        extra.remove('suspension_reason');
+      }
+      final previousState = extra.remove('paused_review_state');
+      final state = item.state == ReviewState.suspended
+          ? ReviewState.fromInt(previousState is int ? previousState : null)
+          : item.state;
+      if (paused) extra['paused_review_state'] = state.value;
+      await saveItem(
+        item.copyWith(
+          planId: plan.id,
+          state: paused
+              ? ReviewState.suspended
+              : state == ReviewState.new_
+              ? ReviewState.learning
+              : state,
+          extra: extra,
+          dueDate: paused
+              ? item.dueDate
+              : DateTime.now().millisecondsSinceEpoch,
+        ),
+        tx,
+      );
+    });
+  }
+
   /// 保存单个记忆项状态
   Future<void> saveItem(
     SpacedReviewItem item, [

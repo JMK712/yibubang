@@ -444,7 +444,7 @@ void main() {
         expect(find.text('已连续打卡 4 天'), findsOneWidget);
         expect(find.text('抽题范围: 错题 · 收藏 · 笔记 | 覆盖 2 门课程'), findsOneWidget);
         expect(find.text('卡片池'), findsOneWidget);
-        expect(find.text('闪卡卡包'), findsOneWidget);
+        expect(find.text('卡片管理'), findsOneWidget);
         expect(find.text('自制闪卡'), findsOneWidget);
         expect(find.text('42'), findsOneWidget); // 错题攻克
         expect(find.text('19'), findsOneWidget); // 星标收藏
@@ -489,7 +489,17 @@ void main() {
           plan: plan,
           date: DateTime.now(),
           dueQueue: [],
-          newQueue: [queueItem],
+          newQueue: [
+            queueItem,
+            const DailyReviewQueueItem(
+              questionId: 'fc_next',
+              itemType: ReviewItemType.flashcard,
+              isNew: true,
+              customFlashcard: CustomFlashcard(
+                id: 'fc_next', title: '第二张', front: '第二张正面', back: '第二张背面',
+              ),
+            ),
+          ],
         );
 
         final fakeService = _FakeDailyReviewService(session: session);
@@ -539,7 +549,23 @@ void main() {
         expect(fakeService.lastSubmittedQuestionId, 'fc_pharmacology_1');
         expect(fakeService.lastSubmittedRating, ReviewRating.good);
 
-        // 6. 验证完成打卡弹窗
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(find.text('第二张背面'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(find.text(flashcard.front), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyG);
+        expect(find.text(flashcard.back), findsOneWidget);
+        expect(fakeService.submissionCount, 1);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(find.text('第二张背面'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyG);
+        await tester.pumpAndSettle();
+        expect(fakeService.submissionCount, 2);
         expect(find.text('今日计划打卡成功！'), findsOneWidget);
       },
     );

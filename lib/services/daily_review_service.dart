@@ -565,7 +565,7 @@ class DailyReviewService {
   String? _inFlightSummaryKey;
 
   /// 获取当前复习计划卡片池所覆盖的具体题目 ID 集合
-  /// poolType 可选: 'wrong' (错题), 'collected' (收藏), 'note' (笔记关联题目), 'mastered' (熟练斩题)
+  /// wrongMemory 也纳入已答对但仍有记忆记录的历史错题。
   Future<List<String>> getScopedPoolQuestionIds(
     String poolType, {
     ReviewPlan? customPlan,
@@ -574,6 +574,16 @@ class DailyReviewService {
     final userDb = executor ?? await _userDbHelper.database;
     final plan =
         customPlan ?? await _spacedRepo.getOrCreateActivePlan(userDb);
+    final wrongMemory = poolType == 'wrongMemory';
+    final wrongFilter = wrongMemory
+        ? '''(uq.status = 2 OR (
+          uq.id IN (SELECT item_id FROM SpacedReviewItem WHERE item_type != 'flashcard')
+          AND uq.id IN (SELECT question_id FROM Activities WHERE is_right = '0')
+        )) AND (
+          (uq.status != 3 AND COALESCE(uq.cut_question, '0') NOT IN ('1','cutted'))
+          OR uq.id IN (SELECT item_id FROM SpacedReviewItem WHERE state = 3)
+        )'''
+        : "uq.status = 2 AND COALESCE(uq.cut_question,'0') NOT IN ('1','cutted')";
     final banks = await _scopeBanks(plan);
     final bankIds = banks.keys.toList();
     if (bankIds.isEmpty) {
@@ -603,12 +613,11 @@ class DailyReviewService {
         final relArgs =
             hasSubjectFilter ? [...bankIds, ...subjects] : [...bankIds];
 
-        if (poolType == 'wrong') {
+        if (poolType == 'wrong' || wrongMemory) {
           final rows = await userDb.rawQuery('''
             SELECT uq.id
             FROM main.Question uq
-            WHERE uq.status = 2
-              AND COALESCE(uq.cut_question,'0') NOT IN ('1','cutted')
+            WHERE $wrongFilter
               AND EXISTS (
                 SELECT 1 FROM main.QuestionRelations r
                 WHERE r.question_id = uq.id AND $relFilter
@@ -698,11 +707,11 @@ class DailyReviewService {
             ),
           );
         }
-        if (poolType == 'wrong') {
+        if (poolType == 'wrong' || wrongMemory) {
           final rows = await userDb.rawQuery('''
             SELECT uq.id FROM main.Question uq
             JOIN temp.review_pool_ids p ON p.id = uq.id
-            WHERE uq.status = 2 AND COALESCE(uq.cut_question,'0') NOT IN ('1','cutted')
+            WHERE $wrongFilter
             ORDER BY uq.updated_at DESC
           ''');
           return rows

@@ -104,6 +104,37 @@ void main() {
   });
 
   group('DailyReviewService Integration Tests', () {
+    test('错题记忆保留已答对的历史错题，暂停和恢复不改变答题记录', () async {
+      final repo = SpacedReviewRepository();
+      final service = DailyReviewService(
+        bankPathsResolver: (_) async => {'fixture_bank': bankDbPath},
+      );
+      for (final id in ['q_1', 'q_2', 'q_3']) {
+        await userDb.insert('Question', {
+          'id': id, 'status': id == 'q_1' ? 2 : 1, 'user_answer': 'A',
+        });
+      }
+      await userDb.insert('Activities', {
+        'id': 'past-wrong', 'question_id': 'q_2', 'is_right': '0',
+      });
+      await repo.saveItem(const SpacedReviewItem(
+        itemId: 'q_2', state: ReviewState.review, reps: 3, interval: 4,
+      ), userDb);
+      final ids = await service.getScopedPoolQuestionIds('wrongMemory', executor: userDb);
+      expect(ids.toSet(), {'q_1', 'q_2'});
+
+      await repo.setQuestionMemoryPaused('q_2', paused: true, database: userDb);
+      expect((await repo.getItem('q_2', userDb))!.state, ReviewState.suspended);
+      expect(await repo.getDueItems(executor: userDb), isEmpty);
+      await repo.setQuestionMemoryPaused('q_2', paused: false, database: userDb);
+      final due = (await repo.getDueItems(executor: userDb)).single;
+      expect(due.state, ReviewState.review);
+      expect(due.interval, 4);
+      expect(due.reps, 3);
+      expect((await userDb.query('Question', where: "id='q_2'")).single['status'], 1);
+      expect((await userDb.query('Activities')).length, 1);
+    });
+
     test('全库计划加载跨库实体并按真实关系去重，限定题库不越界', () async {
       final otherPath = p.join(tempDir.path, "other's.sqlite");
       final other = await openDatabase(otherPath);

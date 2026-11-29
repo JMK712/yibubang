@@ -12,6 +12,7 @@ class FlashcardFlipCard extends StatefulWidget {
   final ValueChanged<bool>? onFlipped;
   final VoidCallback? onOpenOriginalQuestion;
   final bool enable3DAnimation;
+  final bool initialBackVisible;
 
   const FlashcardFlipCard({
     super.key,
@@ -19,6 +20,7 @@ class FlashcardFlipCard extends StatefulWidget {
     this.onFlipped,
     this.onOpenOriginalQuestion,
     this.enable3DAnimation = true,
+    this.initialBackVisible = false,
   });
 
   @override
@@ -34,8 +36,10 @@ class FlashcardFlipCardState extends State<FlashcardFlipCard>
   @override
   void initState() {
     super.initState();
+    _isBackVisible = widget.initialBackVisible;
     _controller = AnimationController(
       vsync: this,
+      value: _isBackVisible ? 1 : 0,
       duration: const Duration(milliseconds: 450),
     );
 
@@ -259,7 +263,9 @@ class FlashcardFlipCardState extends State<FlashcardFlipCard>
 
           // 正面核心提问/知识点文本
           ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 140),
+            constraints: BoxConstraints(
+              minHeight: MediaQuery.sizeOf(context).width >= 760 ? 280 : 140,
+            ),
             child: Align(
               alignment: Alignment.centerLeft,
               child: AppMarkdown(
@@ -376,7 +382,9 @@ class FlashcardFlipCardState extends State<FlashcardFlipCard>
 
           // 背面核心答案/解析文本
           ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 140),
+            constraints: BoxConstraints(
+              minHeight: MediaQuery.sizeOf(context).width >= 760 ? 280 : 140,
+            ),
             child: AppMarkdown(
               text: backText,
               style: theme.textTheme.bodyLarge?.copyWith(

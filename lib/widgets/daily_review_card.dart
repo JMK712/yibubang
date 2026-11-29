@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 
 import '../common/adaptive_route.dart';
 import '../common/app_shapes.dart';
-import '../common/platform_adaptive.dart';
 import '../models/daily_review_session.dart';
 import '../screens/daily_review_page.dart';
 import '../services/daily_review_service.dart';
@@ -96,23 +95,12 @@ class _DailyReviewCardState extends State<DailyReviewCard> with WidgetsBindingOb
   Future<void> _navigateToDailyReview({bool isExtra = false}) async {
     final service = await _ensureConfiguredService();
     if (!mounted) return;
-    final result = isDesktopLayout(context)
-        ? await pushAdaptiveModalPage<bool>(
-            context,
-            builder: (_) => DailyReviewPage(
-              service: service,
-              isExtraSession: isExtra,
-            ),
-          )
-        : await Navigator.push<bool>(
-            context,
-            adaptivePageRoute(
-              builder: (_) => DailyReviewPage(
-                service: service,
-                isExtraSession: isExtra,
-              ),
-            ),
-          );
+    final result = await Navigator.push<bool>(
+      context,
+      adaptivePageRoute(
+        builder: (_) => DailyReviewPage(service: service, isExtraSession: isExtra),
+      ),
+    );
 
     await _loadSummary();
     if (result == true) {
