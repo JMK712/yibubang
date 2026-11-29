@@ -234,7 +234,7 @@ enum ShortcutAction {
   submitAnswer(
     id: 'submit_answer',
     label: '提交答案',
-    description: 'Enter / Space 提交多选题；Space 在无需提交时切换下一题',
+    description: 'Enter / Space 提交多选题；快刷已选答案时，Space 先提交',
     defaultBindings: <KeyBinding>[
       KeyBinding(LogicalKeyboardKey.enter),
       KeyBinding(LogicalKeyboardKey.space),

@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:yibubang/common/shortcut_config.dart';
 import 'package:yibubang/models/chapter.dart';
 import 'package:yibubang/models/question.dart';
 import 'package:yibubang/models/question_section_config.dart';
 import 'package:yibubang/screens/question_detail_page.dart';
+import 'support/startup_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,13 +19,13 @@ void main() {
     await ShortcutConfig.resetAll();
   });
 
-  List<Question> buildQuestions() {
+  List<Question> buildQuestions({String firstId = 'q1'}) {
     const String options =
         '[{"key":"A","title":"选项甲"},{"key":"B","title":"选项乙"},'
         '{"key":"C","title":"选项丙"}]';
     return <Question>[
       Question(
-        id: 'q1',
+        id: firstId,
         title: '第一题（多选）',
         type: '2',
         typeStr: '多选题',
@@ -43,10 +45,10 @@ void main() {
     ];
   }
 
-  List<UserQuestion> buildUserQuestions() {
+  List<UserQuestion> buildUserQuestions({String firstId = 'q1'}) {
     return <UserQuestion>[
       UserQuestion(
-        id: 'q1',
+        id: firstId,
         chapterId: 'c1',
         chapterParentId: 's1',
         cutQuestion: '0',
@@ -69,8 +71,23 @@ void main() {
   Future<void> pumpPage(
     WidgetTester tester, {
     List<UserQuestion>? userQuestions,
+    int mode = 0,
+    String firstId = 'q1',
+    String? bankId,
+    bool hideAnswerSections = false,
   }) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'mode': mode,
+      'sync_answers_to_ykb': false,
+    });
+    if (hideAnswerSections) {
+      final sections = QuestionSectionConfig.getDefaultSections();
+      for (final section in sections) {
+        section.enabled = false;
+      }
+      await QuestionSectionConfig.saveConfig(sections);
+      addTearDown(QuestionSectionConfig.resetToDefault);
+    }
     await tester.pumpWidget(
       MaterialApp(
         home: QuestionDetailPage(
@@ -82,9 +99,10 @@ void main() {
             incorrect: 0,
             total: 2,
           ),
-          questions: buildQuestions(),
+          questions: buildQuestions(firstId: firstId),
           userQuestions: userQuestions ?? buildUserQuestions(),
           questionIndex: 0,
+          bankId: bankId,
         ),
       ),
     );
@@ -150,6 +168,70 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第二题（多选）'), findsOneWidget);
   });
+
+  for (final correct in [false, true]) {
+    testWidgets('快刷 Space 先判定并保存多选题 ${correct ? '答对后翻页' : '答错后留在本题'}', (
+      tester,
+    ) async {
+      final answers = buildUserQuestions(firstId: 'q');
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      final fixture = (await tester.runAsync(StartupFixture.create))!;
+      addTearDown(fixture.close);
+      await tester.runAsync(
+        () => fixture.userDb.delete('Question', where: "id = 'q'"),
+      );
+      await pumpPage(
+        tester,
+        userQuestions: answers,
+        mode: 1,
+        firstId: 'q',
+        bankId: 'fixture',
+        hideAnswerSections: true,
+      );
+      await ShortcutConfig.moveAction(
+        ShortcutAction.nextQuestion,
+        -ShortcutConfig.actionsByPriority.indexOf(ShortcutAction.nextQuestion),
+      );
+      await tester.tap(find.text('A. 选项甲'));
+      await tester.pump();
+      await tester.sendKeyEvent(
+        correct ? LogicalKeyboardKey.keyB : LogicalKeyboardKey.keyC,
+      );
+      await tester.pump();
+      expect(answers.first.status, 0);
+      expect(answers.first.userAnswer, correct ? 'AB' : 'AC');
+
+      await tester.runAsync(() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        expect(answers.first.status, correct ? 1 : 2);
+        List<Map<String, Object?>> saved = [];
+        final deadline = Stopwatch()..start();
+        while (saved.isEmpty && deadline.elapsed < const Duration(seconds: 3)) {
+          saved = await fixture.userDb.query('Question', where: "id = 'q'");
+          if (saved.isEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+        expect(saved.single['status'], correct ? 1 : 2);
+        expect(saved.single['user_answer'], correct ? 'AB' : 'AC');
+        final activity = await fixture.userDb.query(
+          'Activities',
+          where: "question_id = 'q'",
+        );
+        expect(activity.single['is_right'], correct ? '1' : '0');
+      });
+      await tester.pumpAndSettle();
+      if (correct) {
+        expect(find.text('第二题（多选）'), findsOneWidget);
+      } else {
+        expect(find.text('第一题（多选）'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(find.text('第二题（多选）'), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('字母 / 数字选项键切换多选题勾选状态', (WidgetTester tester) async {
     await pumpPage(tester);

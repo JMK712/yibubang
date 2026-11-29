@@ -455,21 +455,30 @@ class QuestionDetailController extends ChangeNotifier
     return true;
   }
 
-  /// 通过快捷键提交当前多选题答案（对应页面上的「提交」按钮）。
-  bool submitCurrentAnswer(BuildContext context) {
+  bool _canSubmitCurrentMultiAnswer() {
     final int index = _currentPage;
+    if (index < 0 || index >= questions.length) return false;
     final Question question = questions[index];
     final UserQuestion userQuestion = userQuestions[index];
 
     if (_mode == 2 || _mode == 3) return false;
     if (question.type != '2') return false;
     if (userQuestion.isCut && !isCutContentRevealed(index)) return false;
-    if (userQuestion.status == 1 ||
-        userQuestion.status == 2 ||
-        userQuestion.status == 3) {
-      return false;
-    }
-    submitAnswer(question, userQuestion, index, context);
+    return userQuestion.status != 1 &&
+        userQuestion.status != 2 &&
+        userQuestion.status != 3;
+  }
+
+  bool get hasPendingQuickMultiSelection =>
+      _mode == 1 &&
+      _canSubmitCurrentMultiAnswer() &&
+      getLastAnswer(userQuestions[_currentPage].userAnswer).isNotEmpty;
+
+  /// 通过快捷键提交当前多选题答案（对应页面上的「提交」按钮）。
+  bool submitCurrentAnswer(BuildContext context) {
+    if (!_canSubmitCurrentMultiAnswer()) return false;
+    final index = _currentPage;
+    submitAnswer(questions[index], userQuestions[index], index, context);
     notifyListeners();
     return true;
   }
@@ -546,6 +555,8 @@ class QuestionDetailController extends ChangeNotifier
         userQuestion.status = 2; // 回答错误
       }
       final expectedStatus = userQuestion.status;
+      final advanceAfterSave =
+          _mode == 1 && question.type == '2' && expectedStatus == 1;
       trackLocalWrite(
         updateQuestion(
           userQuestion,
@@ -555,6 +566,16 @@ class QuestionDetailController extends ChangeNotifier
           chapter: chapter,
         ),
         context: context,
+        onSaved: advanceAfterSave
+            ? () {
+                if (!_disposed &&
+                    _mode == 1 &&
+                    _currentPage == index &&
+                    pageController.hasClients) {
+                  nextPage();
+                }
+              }
+            : null,
         rollback: () {
           if (userQuestion.status == expectedStatus) {
             userQuestion.status = previousStatus;
@@ -564,7 +585,7 @@ class QuestionDetailController extends ChangeNotifier
       );
       userQuestions[index].status = userQuestion.status;
       onStateChanged?.call();
-      if (userQuestion.status == 1 && _mode == 1) {
+      if (userQuestion.status == 1 && _mode == 1 && !advanceAfterSave) {
         // 快刷模式自动翻页
         nextPage();
       }

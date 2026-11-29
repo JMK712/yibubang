@@ -612,6 +612,18 @@ class _QuestionDetailPageState extends State<QuestionDetailPage> {
       }
     }
 
+    if (!isRepeat &&
+        _controller.mode == 1 &&
+        event.logicalKey == LogicalKeyboardKey.space &&
+        ShortcutConfig.bindingsFor(ShortcutAction.submitAnswer)
+            .any((binding) => binding.matches(event.logicalKey))) {
+      if (_controller.isSaving) return KeyEventResult.handled;
+      if (_controller.hasPendingQuickMultiSelection &&
+          _controller.submitCurrentAnswer(context)) {
+        return KeyEventResult.handled;
+      }
+    }
+
     for (final ShortcutAction action in ShortcutConfig.actionsByPriority) {
       if (isRepeat && !action.allowsRepeat) continue;
       for (final KeyBinding binding in ShortcutConfig.bindingsFor(action)) {
