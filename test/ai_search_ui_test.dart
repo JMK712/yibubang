@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -7,9 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:yibubang/common/shortcut_config.dart';
 import 'package:yibubang/db/ai_search_store.dart';
 import 'package:yibubang/models/ai_search.dart';
 import 'package:yibubang/screens/ai_search_page.dart';
@@ -134,46 +131,6 @@ void main() {
           );
         await font.load();
       }
-    }
-  });
-  testWidgets('Windows AI settings reuse an existing saved send binding', (
-    tester,
-  ) async {
-    final saved = jsonEncode({
-      'ai_search_submit': [
-        const KeyBinding(LogicalKeyboardKey.enter, ctrl: true).toJson(),
-      ],
-    });
-    SharedPreferences.setMockInitialValues({'shortcut_bindings_v1': saved});
-    await ShortcutConfig.load();
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      await mount(tester, width: 1000);
-      await tester.tap(find.byTooltip('快捷键设置'));
-      await tester.pumpAndSettle();
-      expect(find.text('AI 搜索快捷键'), findsOneWidget);
-      expect(find.text('AI 搜索发送'), findsOneWidget);
-      expect(find.text('Ctrl + Enter'), findsOneWidget);
-
-      Navigator.of(tester.element(find.text('AI 搜索快捷键'))).pop();
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('发送问题（Ctrl + Enter）'), findsOneWidget);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('shortcut_bindings_v1'), saved);
-
-      final field = find.byKey(const ValueKey('ai_input'));
-      await tester.enterText(field, '机制是什么？');
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await pumpUntil(tester, () => gateway.stream != null);
-      expect(gateway.requests, hasLength(1));
-      ai.stop();
-      await pumpUntil(tester, () => !ai.busy);
-      await tester.pumpWidget(const SizedBox.shrink());
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-      await ShortcutConfig.resetAll();
     }
   });
   testWidgets(

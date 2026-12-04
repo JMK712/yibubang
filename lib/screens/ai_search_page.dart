@@ -14,7 +14,6 @@ import '../models/chapter.dart';
 import '../models/question.dart';
 import '../repositories/question_search_repository.dart';
 import '../services/ai_search_controller.dart';
-import 'shortcut_settings_page.dart';
 import 'textbook_reader_page.dart';
 import 'textbook_search_page.dart';
 import '../widgets/ai_answer_text.dart';
@@ -262,14 +261,6 @@ class _AiSearchPageState extends State<AiSearchPage>
     final bindings = ShortcutConfig.bindingsFor(ShortcutAction.aiSearchSubmit);
     if (bindings.isEmpty) return '发送问题';
     return '发送问题（${bindings.first.label}）';
-  }
-
-  Future<void> _openShortcutSettings() async {
-    await pushAdaptiveModalPage<void>(
-      context,
-      builder: (_) => const ShortcutSettingsPage(aiSearchOnly: true),
-    );
-    if (mounted) setState(() {});
   }
 
   void _edit(int index) {
@@ -564,12 +555,6 @@ class _AiSearchPageState extends State<AiSearchPage>
           ],
         ),
         actions: [
-          if (_desktopKeyboard)
-            IconButton(
-              tooltip: '快捷键设置',
-              onPressed: _openShortcutSettings,
-              icon: const Icon(Icons.keyboard_outlined),
-            ),
           IconButton(
             tooltip: '教材检索',
             onPressed: () => Navigator.of(context).push(
