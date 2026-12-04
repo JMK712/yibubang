@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -11,6 +12,7 @@ import '../models/question_bank.dart';
 import '../models/bank_progress.dart';
 import 'bank_creation_service.dart';
 import 'question_bank_file_service.dart';
+import 'sync_debug_log.dart';
 import '../repositories/question_bank_repository.dart';
 import 'ykb_crypto.dart';
 
@@ -62,11 +64,13 @@ class SyncPacing {
 class YkbChapterFetchResult {
   final String code;
   final String message;
+  final int? httpStatus;
   final List<Map<String, dynamic>>? questions;
 
   const YkbChapterFetchResult({
     required this.code,
     required this.message,
+    this.httpStatus,
     this.questions,
   });
 
@@ -142,7 +146,11 @@ class YkbBankSyncService {
       final code = resp['code']?.toString() ?? '';
       final message = resp['message']?.toString() ?? '';
       if (code != '200') {
-        return YkbChapterFetchResult(code: code, message: message);
+        return YkbChapterFetchResult(
+          code: code,
+          message: message,
+          httpStatus: (resp['http_status'] as num?)?.toInt(),
+        );
       }
       final data = resp['data'];
       if (data is String) {
@@ -160,7 +168,15 @@ class YkbBankSyncService {
         message: message,
         questions: _asList(data),
       );
-    } catch (e) {
+    } catch (e, stackTrace) {
+      final diagnostic = e is FormatException ? FormatException(e.message) : e;
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '医考帮题库同步',
+        action: '拉取或解码章节题目',
+        error: diagnostic,
+        stackTrace: stackTrace,
+        context: {'chapter_id': chapterId, 'identity_id': identityId},
+      ));
       return YkbChapterFetchResult(code: 'ERR', message: e.toString());
     }
   }

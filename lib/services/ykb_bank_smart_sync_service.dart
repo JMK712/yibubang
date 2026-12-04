@@ -157,6 +157,17 @@ class YkbBankSmartSyncService {
   ).map((chapter) => chapter.toJson()).toList();
 
   @visibleForTesting
+  List<Map<String, dynamic>> pendingForRunTesting(
+    String raw,
+    int fetchedAt,
+    int nowMs,
+  ) => _pendingForRun(
+    raw,
+    fetchedAt,
+    nowMs,
+  ).map((chapter) => chapter.toJson()).toList();
+
+  @visibleForTesting
   List<String> subjectChaptersForTesting(
     List<Map<String, dynamic>> remote, {
     required String subjectId,
@@ -211,14 +222,12 @@ class YkbBankSmartSyncService {
   /// 执行一批智能增量同步。
   ///
   /// [manual]：手动触发时忽略开关/自动退避，并允许多处理一些章节。
-  /// [forceManifest]：忽略目录缓存，立即重新拉取远端章节目录。
   /// [maxChapters]：本次最多处理多少章（默认自动 8，手动 12）。
   /// [deferInstallIfMore]：后台静默分批时为 true，若仍有剩余章节则将本批增量
   /// 追加至持久化暂存库而暂缓整库替换，待最后一批或手动同步时统一安装一次。
   Future<YkbBankSmartSyncResult> run({
     QuestionBank? bank,
     bool manual = false,
-    bool forceManifest = false,
     int? maxChapters,
     bool deferInstallIfMore = false,
     void Function(BankProgress)? onProgress,
@@ -227,7 +236,6 @@ class YkbBankSmartSyncService {
     final result = await _run(
       bank: bank,
       manual: manual,
-      forceManifest: forceManifest,
       maxChapters: maxChapters,
       deferInstallIfMore: deferInstallIfMore,
       onProgress: (value) {
@@ -255,7 +263,6 @@ class YkbBankSmartSyncService {
   Future<YkbBankSmartSyncResult> _run({
     QuestionBank? bank,
     bool manual = false,
-    bool forceManifest = false,
     int? maxChapters,
     bool deferInstallIfMore = false,
     void Function(BankProgress)? onProgress,
@@ -270,6 +277,11 @@ class YkbBankSmartSyncService {
     var stagingPath = '';
     var keepDeferredStaging = false;
     String? stateBankId;
+    var failureStage = '准备题库';
+    void report(BankProgress progress) {
+      failureStage = progress.stage;
+      onProgress?.call(progress);
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -311,6 +323,9 @@ class YkbBankSmartSyncService {
           'manifest_json': scopeKey,
           'manifest_hash': '',
           'manifest_fetched_at': 0,
+          'manifest_cursor': 0,
+          'manifest_partial_json': null,
+          'manifest_cursor_identity': null,
           'pending_json': null,
           'next_retry_at': 0,
           'failure_count': 0,
@@ -332,7 +347,6 @@ class YkbBankSmartSyncService {
           );
         }
       }
-
       if (completeTreeBank) {
         final creation = BankCreationService();
         final nodes = await creation.identities();
@@ -355,14 +369,14 @@ class YkbBankSmartSyncService {
           });
           if (!await QuestionBankFileService.hasChanges(resolvedBank.localPath, file.path)) {
             await markChecked();
-            onProgress?.call(const BankProgress(stage: '题库内容已是最新', finished: true));
+            report(const BankProgress(stage: '题库内容已是最新', finished: true));
             return YkbBankSmartSyncResult(elapsedMs: sw.elapsedMilliseconds);
           }
-          onProgress?.call(const BankProgress(stage: '比较与合并题库'));
+          report(const BankProgress(stage: '比较与合并题库'));
           await QuestionBankRepository().importFile(file.path,
             onConflict: (_) async => BankImportMode.merge);
           await markChecked();
-          onProgress?.call(const BankProgress(stage: '同步完成', finished: true));
+          report(const BankProgress(stage: '同步完成', finished: true));
           return YkbBankSmartSyncResult(installed: true, elapsedMs: sw.elapsedMilliseconds,
             addedQuestions: added);
         } finally {
@@ -386,7 +400,7 @@ class YkbBankSmartSyncService {
       if (subjectId != null && scope == null) {
         return const YkbBankSmartSyncResult(error: '所选科目已不存在，请重新选择同步范围');
       }
-      onProgress?.call(const BankProgress(stage: '检查远端章节目录'));
+      report(const BankProgress(stage: '检查远端章节目录'));
       var bankGeneratedAt = 0;
       try {
         bankGeneratedAt =
@@ -402,20 +416,23 @@ class YkbBankSmartSyncService {
       final pendingRaw = bankState['pending_json'] as String?;
       final pendingAt =
           (bankState['manifest_fetched_at'] as num?)?.toInt() ?? 0;
-      final pending = <_RemoteChapter>[];
-      if (!forceManifest &&
-          pendingRaw != null &&
-          pendingRaw.isNotEmpty &&
-          nowMs - pendingAt < _pendingTtlMs) {
-        final cached = _decodePending(pendingRaw);
-        if (scope == null || cached.every((chapter) =>
-            _normTitle(chapter.subjectTitle) == _normTitle(scope.name))) {
-          pending.addAll(cached);
-        }
-      }
+      final pending = _pendingForRun(
+        pendingRaw,
+        pendingAt,
+        nowMs,
+        scope: scope,
+      ).toList();
 
       _Manifest? manifest;
       if (pending.isEmpty) {
+        final savedCursor =
+            (bankState['manifest_cursor'] as num?)?.toInt() ?? 0;
+        final (identityListHash, lastIdentityId) = _decodeCursorIdentity(
+          bankState['manifest_cursor_identity'] as String? ?? '',
+        );
+        final savedPartial = _decodePending(
+          bankState['manifest_partial_json'] as String? ?? '',
+        );
         manifest = await _fetchManifest(
           resolvedBank,
           prefs,
@@ -423,16 +440,46 @@ class YkbBankSmartSyncService {
           chapterStates,
           bankGeneratedAt: bankGeneratedAt,
           scope: scope,
+          stateDb: userDb,
+          startIdentityIndex: savedCursor,
+          lastIdentityId: lastIdentityId,
+          identityListHash: identityListHash,
+          partialLeaves: savedPartial,
         );
         debugPrint(
           '[ykb-smart-sync] ${resolvedBank.bankId} '
           'manifest=${manifest.leaves.length} chapters, '
           'queue=${manifest.pending.length}, bootstrap=${manifest.bootstraps.length}',
         );
+        if (!manifest.complete) {
+          const message = '已保存目录进度，下次同步会继续检查';
+          await _saveBankState(userDb, resolvedBank.bankId, {
+            'last_sync_at': nowMs,
+            'next_retry_at': 0,
+            'failure_count': 0,
+            'last_error': null,
+          });
+          report(const BankProgress(stage: message, finished: true));
+          _recordDebug('$message · 请求 $_requestsUsed 次');
+          return YkbBankSmartSyncResult(
+            requestsUsed: _requestsUsed,
+            elapsedMs: sw.elapsedMilliseconds,
+            error: message,
+          );
+        }
         pending.addAll(manifest.pending);
         _recordDebug('目录 ${manifest.leaves.length} 章 · 待同步 ${pending.length} 章');
       }
 
+      final manifestState = <String, Object?>{
+        if (manifest != null) ...{
+          'manifest_hash': manifest.hash,
+          'manifest_fetched_at': nowMs,
+          'manifest_cursor': 0,
+          'manifest_partial_json': null,
+          'manifest_cursor_identity': null,
+        },
+      };
       final limit = maxChapters ?? (manual ? 12 : _defaultMaxChapters);
       final batch = pending.take(limit).toList();
       final remaining = pending.skip(limit).toList();
@@ -441,8 +488,7 @@ class YkbBankSmartSyncService {
 
       if (batch.isEmpty) {
         await _saveBankState(userDb, resolvedBank.bankId, {
-          'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
-          'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+          ...manifestState,
           'pending_json': remaining.isEmpty ? null : _encodePending(remaining),
           'last_sync_at': nowMs,
           'last_success_at': nowMs,
@@ -451,7 +497,7 @@ class YkbBankSmartSyncService {
           'last_error': null,
         });
         await _upsertChapterStates(userDb, chapterStateUpdates);
-        onProgress?.call(const BankProgress(stage: '题库内容已是最新', finished: true));
+        report(const BankProgress(stage: '题库内容已是最新', finished: true));
         return YkbBankSmartSyncResult(
           manifestChapters: manifest?.leaves.length ?? 0,
           queuedChapters: pending.length,
@@ -472,7 +518,7 @@ class YkbBankSmartSyncService {
       final expectedQuestions = batch.fold<int>(0, (sum, c) => sum + c.count);
 
       for (final rc in batch) {
-        onProgress?.call(BankProgress(stage: '拉取并比较章节', chapter: rc.title,
+        report(BankProgress(stage: '拉取并比较章节', chapter: rc.title,
           completed: completed++, total: batch.length,
           questions: fetchedQuestions, expectedQuestions: expectedQuestions));
         if (_requestsUsed >= _maxRequestsPerRun) {
@@ -509,6 +555,9 @@ class YkbBankSmartSyncService {
         }
         if (!fetchResult.isOk || fetchResult.questions == null) {
           final code = fetchResult.code;
+          _recordDebug(
+            'chapter list failed chapter_id=${rc.id} business_code=${code.isEmpty ? 'unknown' : code} expected_count=${rc.count} http_status=${fetchResult.httpStatus ?? 'unknown'} returned_count=unknown',
+          );
           final status = RegExp(r'^\d{1,5}$').hasMatch(code) ? '（$code）' : '';
           _recordDebug('${rc.title} · 拉取失败$status，待重试');
           debugPrint(
@@ -626,8 +675,7 @@ class YkbBankSmartSyncService {
             ...restrictedStates,
           ]);
           await _saveBankState(userDb, resolvedBank.bankId, {
-            'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
-            'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+            ...manifestState,
             'pending_json': _encodePending([...failed, ...remaining]),
             'last_sync_at': nowMs,
             'last_success_at': nowMs,
@@ -657,8 +705,7 @@ class YkbBankSmartSyncService {
           ...restrictedStates,
         ]);
         await _saveBankState(userDb, resolvedBank.bankId, {
-          'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
-          'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+          ...manifestState,
           'pending_json': _encodePending([...failed, ...remaining]),
           'last_sync_at': nowMs,
           'last_success_at': nowMs,
@@ -666,7 +713,7 @@ class YkbBankSmartSyncService {
           'failure_count': failed.isEmpty ? 0 : 1,
           'last_error': failed.isEmpty ? null : '${failed.length} 个章节待重试',
         });
-        onProgress?.call(BankProgress(
+        report(BankProgress(
           stage: failed.isNotEmpty ? '${failed.length} 章失败，已安排重试'
               : restricted > 0 ? '$restricted 章无权限，其余内容已检查'
               : remaining.isNotEmpty ? '本批检查完成，还有 ${remaining.length} 章待处理' : '题库内容已是最新',
@@ -688,7 +735,7 @@ class YkbBankSmartSyncService {
       }
 
       // 3) 复用或创建持久化暂存库，事务内应用本批增量。
-      onProgress?.call(BankProgress(stage: '写入暂存题库', completed: batch.length,
+      report(BankProgress(stage: '写入暂存题库', completed: batch.length,
         total: batch.length, questions: fetchedQuestions, expectedQuestions: expectedQuestions));
       final baseVersion =
           RegExp(
@@ -736,8 +783,7 @@ class YkbBankSmartSyncService {
         chapterStateUpdates.addAll(restrictedStates);
         await _upsertChapterStates(userDb, chapterStateUpdates);
         await _saveBankState(userDb, resolvedBank.bankId, {
-          'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
-          'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+          ...manifestState,
           'pending_json': _encodePending([...failed, ...remaining]),
           'last_sync_at': nowMs,
           'last_success_at': nowMs,
@@ -768,7 +814,7 @@ class YkbBankSmartSyncService {
       }
 
       // 4) 校验 + 原子替换。importFile 内部会做后台 Isolate SHA-256、备份和 rename。
-      onProgress?.call(BankProgress(stage: '校验与安装', completed: batch.length,
+      report(BankProgress(stage: '校验与安装', completed: batch.length,
         total: batch.length, questions: fetchedQuestions, expectedQuestions: expectedQuestions));
       // 单批直接安装时仅增量刷新受影响章节投影；跨多批合并安装时走完整刷新确保覆盖全部暂存章节。
       final affectedChapterIds = reusingDeferred
@@ -808,8 +854,7 @@ class YkbBankSmartSyncService {
       chapterStateUpdates.addAll(restrictedStates);
       await _upsertChapterStates(userDb, chapterStateUpdates);
       await _saveBankState(userDb, resolvedBank.bankId, {
-        'manifest_hash': manifest?.hash ?? bankState['manifest_hash'],
-        'manifest_fetched_at': manifest != null ? nowMs : pendingAt,
+        ...manifestState,
         'pending_json': _encodePending([...failed, ...remaining]),
         'last_sync_at': nowMs,
         'last_success_at': nowMs,
@@ -828,7 +873,7 @@ class YkbBankSmartSyncService {
         '剩余=${failed.length + remaining.length} '
         '请求=$_requestsUsed',
       );
-      onProgress?.call(BankProgress(stage: failed.isNotEmpty
+      report(BankProgress(stage: failed.isNotEmpty
           ? '本批已安装，${failed.length} 章待重试'
           : '本批同步完成，剩余 ${remaining.length} 章',
         completed: fetched.length + stateOnly.length + restricted, total: batch.length,
@@ -850,6 +895,23 @@ class YkbBankSmartSyncService {
       );
     } catch (e, stack) {
       onProgress?.call(BankProgress(stage: '同步失败：$e'));
+      final sqliteCode = e is DatabaseException ? e.getResultCode() : null;
+      await SyncDebugLog.instance.recordError(
+        area: 'YKB smart sync',
+        action: failureStage,
+        error: e,
+        stackTrace: stack,
+        context: {
+          'request_count': _requestsUsed,
+          if (sqliteCode != null) 'sqlite_code': sqliteCode,
+          'staging_file_created': stagingPath.isNotEmpty,
+        },
+      );
+      _recordDebug(
+        '同步失败 · $failureStage · ${e.runtimeType}'
+        '${sqliteCode == null ? '' : ' · SQLite $sqliteCode'}'
+        ' · 已请求 $_requestsUsed 次',
+      );
       debugPrint('[ykb-smart-sync] 失败: $e');
       debugPrint('$stack');
       try {
@@ -921,6 +983,11 @@ class YkbBankSmartSyncService {
     Map<String, Map<String, dynamic>> chapterStates, {
     required int bankGeneratedAt,
     _LocalSubject? scope,
+    required Database stateDb,
+    int startIdentityIndex = 0,
+    String lastIdentityId = '',
+    String identityListHash = '',
+    List<_RemoteChapter> partialLeaves = const [],
   }) async {
     await _jitter();
     final identityResp = await basicReq('/allQuestion/question/subjectV2', {
@@ -928,6 +995,13 @@ class YkbBankSmartSyncService {
     }, method: 'GET');
     _requestsUsed++;
     if (identityResp['code']?.toString() != '200') {
+      unawaited(
+        SyncDebugLog.instance.record(
+          'YKB smart sync directory subjectV2 failed '
+          'business_code=${identityResp['code'] ?? 'unknown'} '
+          'http_status=${identityResp['http_status'] ?? 'unknown'}',
+        ),
+      );
       throw StateError('身份目录拉取失败：${identityResp['code']}');
     }
     final tree = _asList(identityResp['data']);
@@ -938,11 +1012,20 @@ class YkbBankSmartSyncService {
     final entries = _asList(
       identityNode['children'],
     ).where((e) => (e['identity_id']?.toString() ?? '0') != '0').toList();
+    final identityKeys = entries.map(_manifestEntryKey).toList();
+    final currentIdentityListHash = _sha256(identityKeys.join('\n'));
 
-    final leaves = <_RemoteChapter>[];
-    for (final entry in entries) {
+    final canResume =
+        startIdentityIndex > 0 &&
+        startIdentityIndex <= entries.length &&
+        identityListHash == currentIdentityListHash &&
+        identityKeys[startIdentityIndex - 1] == lastIdentityId;
+    var nextIdentityIndex = canResume ? startIdentityIndex : 0;
+    final leaves = <_RemoteChapter>[if (canResume) ...partialLeaves];
+    for (var index = nextIdentityIndex; index < entries.length; index++) {
+      final entry = entries[index];
       if (_requestsUsed >= _maxRequestsPerRun) {
-        throw StateError('目录请求超出本轮预算');
+        break;
       }
       await _jitter();
       final chapterResp = await basicReq('/allquestion/question/chapter', {
@@ -956,6 +1039,13 @@ class YkbBankSmartSyncService {
       });
       _requestsUsed++;
       if (chapterResp['code']?.toString() != '200') {
+        unawaited(
+          SyncDebugLog.instance.record(
+            'YKB smart sync directory chapter failed '
+            'business_code=${chapterResp['code'] ?? 'unknown'} '
+            'http_status=${chapterResp['http_status'] ?? 'unknown'}',
+          ),
+        );
         throw StateError('章节目录拉取失败：${chapterResp['code']}');
       }
       final identityId = entry['identity_id'].toString();
@@ -974,6 +1064,25 @@ class YkbBankSmartSyncService {
           leaves,
         );
       }
+      nextIdentityIndex = index + 1;
+      await _saveBankState(stateDb, bank.bankId, {
+        'manifest_cursor': nextIdentityIndex,
+        'manifest_partial_json': _encodePending(leaves),
+        'manifest_cursor_identity': _encodeCursorIdentity(
+          currentIdentityListHash,
+          identityKeys[index],
+        ),
+      });
+    }
+
+    if (nextIdentityIndex < entries.length) {
+      return _Manifest(
+        leaves: const [],
+        pending: const [],
+        bootstraps: const [],
+        hash: '',
+        complete: false,
+      );
     }
 
     // 同一章节可能被多个入口返回，按远端章节 ID 去重。
@@ -1850,6 +1959,26 @@ class YkbBankSmartSyncService {
     return const [];
   }
 
+  List<_RemoteChapter> _pendingForRun(
+    String? raw,
+    int fetchedAt,
+    int nowMs, {
+    _LocalSubject? scope,
+  }) {
+    if (raw == null || raw.isEmpty || nowMs - fetchedAt >= _pendingTtlMs) {
+      return [];
+    }
+    final cached = _decodePending(raw);
+    if (scope != null &&
+        cached.any(
+          (chapter) =>
+              _normTitle(chapter.subjectTitle) != _normTitle(scope.name),
+        )) {
+      return [];
+    }
+    return cached;
+  }
+
   List<_RemoteChapter> _decodePending(String raw) {
     try {
       final list = jsonDecode(raw);
@@ -1866,6 +1995,25 @@ class YkbBankSmartSyncService {
 
   String _encodePending(List<_RemoteChapter> list) =>
       jsonEncode(list.map((e) => e.toJson()).toList());
+
+  String _encodeCursorIdentity(String listHash, String lastIdentityId) =>
+      jsonEncode({'list_hash': listHash, 'last_identity_id': lastIdentityId});
+
+  String _manifestEntryKey(Map<String, dynamic> entry) =>
+      '${entry['identity_id'] ?? ''}|${entry['app_id'] ?? '40'}|${entry['module_type'] ?? '1'}';
+
+  (String, String) _decodeCursorIdentity(String raw) {
+    try {
+      final data = jsonDecode(raw);
+      if (data is Map) {
+        return (
+          data['list_hash']?.toString() ?? '',
+          data['last_identity_id']?.toString() ?? '',
+        );
+      }
+    } catch (_) {}
+    return ('', '');
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -1877,12 +2025,14 @@ class _Manifest {
   final List<_RemoteChapter> pending;
   final List<Map<String, dynamic>> bootstraps;
   final String hash;
+  final bool complete;
 
   const _Manifest({
     required this.leaves,
     required this.pending,
     required this.bootstraps,
     required this.hash,
+    this.complete = true,
   });
 }
 
