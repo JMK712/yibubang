@@ -383,7 +383,8 @@ class QuestionBankRepository {
         : (entity as Directory).rename(destination);
     var committed = false;
     try {
-      final bank = await find(bankId);
+      // Deletion must validate the stored path before touching owned files.
+      final bank = await _findStoredBank(bankId);
       if (bank == null) return;
       if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(bankId)) {
         throw const FormatException('题库标识格式不正确');

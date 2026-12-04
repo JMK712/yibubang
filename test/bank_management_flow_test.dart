@@ -148,7 +148,7 @@ void main() {
     expect((await repository.find(bank.bankId))!.localPath, bank.localPath);
 
     var conflictShown = false;
-    await repository.importFile(
+    final merged = await repository.importFile(
       archive.path,
       onConflict: (_) async {
         conflictShown = true;
@@ -156,6 +156,14 @@ void main() {
       },
     );
     expect(conflictShown, isTrue);
+    expect(merged.localPath, bank.localPath);
+    final row = (await userDb.query(
+      'QuestionBank',
+      columns: ['local_path'],
+      where: 'bank_id = ?',
+      whereArgs: [bank.bankId],
+    )).single;
+    expect(row['local_path'], bank.localPath);
 
     await QuestionBankDatabaseManager().closeBank(bank.bankId);
     await DatabaseHelper().close();
