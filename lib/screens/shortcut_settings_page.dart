@@ -10,7 +10,9 @@ import '../widgets/info_hint_banner.dart';
 ///
 /// 集中配置选项键位模式（数字 / 字母）以及刷题页各按钮的快捷键。
 class ShortcutSettingsPage extends StatefulWidget {
-  const ShortcutSettingsPage({super.key});
+  const ShortcutSettingsPage({super.key, this.aiSearchOnly = false});
+
+  final bool aiSearchOnly;
 
   @override
   State<ShortcutSettingsPage> createState() => _ShortcutSettingsPageState();
@@ -169,6 +171,24 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    if (widget.aiSearchOnly) {
+      const actions = [ShortcutAction.homeAiSearch, ShortcutAction.aiSearchSubmit];
+      return Scaffold(
+        appBar: AppBar(title: const Text('AI 搜索快捷键')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            InfoCard(
+              children: [
+                for (final action in actions)
+                  _buildActionTile(action, actions),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
     final priority = ShortcutConfig.actionsByPriority;
     final ratingActions = priority
         .where((action) => action.isReviewRating)
@@ -343,22 +363,24 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: '提高优先级',
-                onPressed: position == 0
-                    ? null
-                    : () => _moveAction(action, group[position - 1]),
-                icon: const Icon(Icons.arrow_upward, size: 18),
-                visualDensity: VisualDensity.compact,
-              ),
-              IconButton(
-                tooltip: '降低优先级',
-                onPressed: position == group.length - 1
-                    ? null
-                    : () => _moveAction(action, group[position + 1]),
-                icon: const Icon(Icons.arrow_downward, size: 18),
-                visualDensity: VisualDensity.compact,
-              ),
+              if (!widget.aiSearchOnly)
+                IconButton(
+                  tooltip: '提高优先级',
+                  onPressed: position == 0
+                      ? null
+                      : () => _moveAction(action, group[position - 1]),
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (!widget.aiSearchOnly)
+                IconButton(
+                  tooltip: '降低优先级',
+                  onPressed: position == group.length - 1
+                      ? null
+                      : () => _moveAction(action, group[position + 1]),
+                  icon: const Icon(Icons.arrow_downward, size: 18),
+                  visualDensity: VisualDensity.compact,
+                ),
               TextButton.icon(
                 onPressed: () => _addBinding(action),
                 icon: const Icon(Icons.add, size: 18),
@@ -454,6 +476,7 @@ class _ShortcutSettingsPageState extends State<ShortcutSettingsPage> {
       ShortcutAction.homeCourses => Icons.book_outlined,
       ShortcutAction.homeDailyPlan => Icons.psychology_outlined,
       ShortcutAction.homeAiSearch => Icons.auto_awesome_outlined,
+      ShortcutAction.aiSearchSubmit => Icons.send_rounded,
       ShortcutAction.homeStatistics => Icons.insights,
       ShortcutAction.homeMyPage => Icons.person_outline,
       ShortcutAction.toggleFullscreen => Icons.fullscreen,

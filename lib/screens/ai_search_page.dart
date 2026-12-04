@@ -8,11 +8,13 @@ import '../common/adaptive_route.dart';
 import '../common/animation.dart';
 import '../common/app_shapes.dart';
 import '../common/platform_adaptive.dart';
+import '../common/shortcut_config.dart';
 import '../models/ai_search.dart';
 import '../models/chapter.dart';
 import '../models/question.dart';
 import '../repositories/question_search_repository.dart';
 import '../services/ai_search_controller.dart';
+import 'shortcut_settings_page.dart';
 import 'textbook_reader_page.dart';
 import 'textbook_search_page.dart';
 import '../widgets/ai_answer_text.dart';
@@ -203,17 +205,31 @@ class _AiSearchPageState extends State<AiSearchPage>
       }.contains(defaultTargetPlatform);
 
   KeyEventResult _composerKey(FocusNode node, KeyEvent event) {
-    if (!_desktopKeyboard ||
-        event.logicalKey != LogicalKeyboardKey.enter ||
-        !HardwareKeyboard.instance.isShiftPressed ||
-        HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isAltPressed ||
-        HardwareKeyboard.instance.isMetaPressed ||
-        !input.value.composing.isCollapsed) {
+    if (!_desktopKeyboard || !input.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final bindings = ShortcutConfig.bindingsFor(ShortcutAction.aiSearchSubmit);
+    final matched = bindings.any((b) => b.matches(event.logicalKey));
+    if (!matched) {
       return KeyEventResult.ignored;
     }
     if (event is KeyDownEvent) _send();
     return KeyEventResult.handled;
+  }
+
+  String _sendTooltip() {
+    if (!_desktopKeyboard) return '发送问题';
+    final bindings = ShortcutConfig.bindingsFor(ShortcutAction.aiSearchSubmit);
+    if (bindings.isEmpty) return '发送问题';
+    return '发送问题（${bindings.first.label}）';
+  }
+
+  Future<void> _openShortcutSettings() async {
+    await pushAdaptiveModalPage<void>(
+      context,
+      builder: (_) => const ShortcutSettingsPage(aiSearchOnly: true),
+    );
+    if (mounted) setState(() {});
   }
 
   void _edit(int index) {
@@ -503,6 +519,12 @@ class _AiSearchPageState extends State<AiSearchPage>
           ],
         ),
         actions: [
+          if (_desktopKeyboard)
+            IconButton(
+              tooltip: '快捷键设置',
+              onPressed: _openShortcutSettings,
+              icon: const Icon(Icons.keyboard_outlined),
+            ),
           IconButton(
             tooltip: '教材检索',
             onPressed: () => Navigator.of(context).push(
@@ -1128,9 +1150,7 @@ class _AiSearchPageState extends State<AiSearchPage>
                           : IconButton.filled(
                               key: const ValueKey('ai_send'),
                               tooltip: editing == null
-                                  ? (_desktopKeyboard
-                                      ? '发送问题（Shift+Enter）'
-                                      : '发送问题')
+                                  ? _sendTooltip()
                                   : '修改并重试',
                               onPressed: ai.loading ? null : _send,
                               icon: const Icon(Icons.arrow_upward_rounded),
