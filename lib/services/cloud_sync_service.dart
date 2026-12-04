@@ -538,13 +538,16 @@ class CloudSyncService extends ChangeNotifier {
       debugPrint('[cloud-sync] $result');
       unawaited(SyncDebugLog.instance.record('医不帮多端同步 · $result'));
       return result;
-    } catch (e) {
+    } catch (e, stackTrace) {
       _lastError = e.toString();
       debugPrint('[cloud-sync] 同步异常: $e');
       final sqliteCode = e is DatabaseException ? e.getResultCode() : null;
-      unawaited(SyncDebugLog.instance.record(
-        '医不帮多端同步 · 失败 · $stage · ${e.runtimeType}'
-        '${sqliteCode == null ? '' : ' · SQLite $sqliteCode'}',
+      unawaited(SyncDebugLog.instance.recordError(
+        area: '医不帮多端同步',
+        action: stage,
+        error: e,
+        stackTrace: stackTrace,
+        context: {if (sqliteCode != null) 'sqlite_code': sqliteCode},
       ));
       return SyncResult(success: false, message: e.toString());
     } finally {

@@ -14,8 +14,7 @@ void main() {
     expect(log.entries(prefs), isEmpty);
     await prefs.setBool(SyncDebugLog.enabledKey, true);
     await Future.wait([
-      for (var i = 0; i <= SyncDebugLog.maxEntries; i++)
-        log.record('检查章节 $i'),
+      for (var i = 0; i <= SyncDebugLog.maxEntries; i++) log.record('检查章节 $i'),
     ]);
     await prefs.reload();
     final retained = log.entries(prefs);
@@ -28,5 +27,29 @@ void main() {
     expect(log.entries(prefs), retained);
     await log.clear();
     expect(log.entries(prefs), isEmpty);
+  });
+
+  test('records error details while removing credentials', () async {
+    SharedPreferences.setMockInitialValues({SyncDebugLog.enabledKey: true});
+    final prefs = await SharedPreferences.getInstance();
+    final log = SyncDebugLog.instance;
+    await log.recordError(
+      area: 'YKB',
+      action: '目录请求',
+      error: StateError(
+        'HTTP 403 token=example-token password="a quoted secret"\nCookie: a=first; b=second',
+      ),
+      stackTrace: StackTrace.fromString('requestFrame'),
+      context: {'requests': 3, 'password': 'example-password'},
+    );
+    final recorded = log.entries(prefs).single;
+    expect(recorded, contains('StateError: Bad state: HTTP 403'));
+    expect(recorded, contains('requests=3'));
+    expect(recorded, contains('requestFrame'));
+    expect(recorded, isNot(contains('example-token')));
+    expect(recorded, isNot(contains('example-password')));
+    expect(recorded, isNot(contains('a quoted secret')));
+    expect(recorded, isNot(contains('first')));
+    expect(recorded, isNot(contains('second')));
   });
 }
