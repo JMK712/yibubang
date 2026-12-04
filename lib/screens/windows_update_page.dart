@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../common/platform_adaptive.dart';
 import '../common/version_utils.dart';
+import '../services/sync_debug_log.dart';
 import '../services/windows_update_catalog.dart';
 import '../services/windows_update_installer.dart';
 
@@ -64,7 +66,7 @@ class _WindowsUpdatePageState extends State<WindowsUpdatePage> {
     final package = await PackageInfo.fromPlatform();
     if (!mounted) return;
     _installedVersion = package.version;
-    _showDev = prefs.getBool(_devKey) ?? false;
+    _showDev = prefs.getBool(_devKey) ?? _buildTag.startsWith('dev-');
     await _load();
   }
 
@@ -78,8 +80,14 @@ class _WindowsUpdatePageState extends State<WindowsUpdatePage> {
       final versions = await _catalog.fetch(dev: _showDev);
       if (!mounted || request != _loadRequest) return;
       setState(() => _versions = versions);
-    } catch (error) {
-      debugPrint('[windows-update] 检查版本失败: $error');
+    } catch (error, stackTrace) {
+      unawaited(SyncDebugLog.instance.recordError(
+        area: 'Windows 更新',
+        action: '读取版本列表',
+        error: error,
+        stackTrace: stackTrace,
+        context: {'include_preview': _showDev},
+      ));
       if (!mounted || request != _loadRequest) return;
       setState(() => _loadError = '无法获取 Windows 版本，请刷新重试。');
     } finally {
@@ -187,8 +195,14 @@ class _WindowsUpdatePageState extends State<WindowsUpdatePage> {
       );
       if (mounted) setState(() => _installStatus = '正在重启…');
       exit(0);
-    } catch (error) {
-      debugPrint('[windows-update] 安装失败: $error');
+    } catch (error, stackTrace) {
+      unawaited(SyncDebugLog.instance.recordError(
+        area: 'Windows 更新',
+        action: '下载、校验或启动 ZIP 更新',
+        error: error,
+        stackTrace: stackTrace,
+        context: {'release': version.tag, 'source': version.source.name},
+      ));
       if (!mounted) return;
       setState(() {
         _installing = false;

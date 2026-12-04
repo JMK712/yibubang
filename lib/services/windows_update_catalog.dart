@@ -53,15 +53,31 @@ class WindowsUpdateCatalog {
   }
 
   Future<List<WindowsVersionRecord>> fetch({bool dev = false}) async {
+    Future<({List<WindowsVersionRecord>? records, Object? error})> attempt(
+      String repository,
+    ) async {
+      try {
+        return (records: await _getReleases(repository), error: null);
+      } catch (error) {
+        return (records: null, error: error);
+      }
+    }
+
     final responses = await Future.wait([
-      _getReleases(_official),
-      if (dev)
-        _getReleases(_fork).catchError((Object _) => <WindowsVersionRecord>[]),
+      attempt(_official),
+      if (dev) attempt(_fork),
     ]);
-    final results = [...responses.expand((records) => records)];
+    final official = responses[0].records;
+    final fork = dev ? responses[1].records : null;
+    if (official == null && fork == null) {
+      throw responses.first.error ??
+          responses.last.error ??
+          const FormatException('Windows release feeds are unavailable.');
+    }
+    final results = [...?official, ...?fork];
     if (dev) {
       final published = <String>{
-        for (final record in responses.last)
+        for (final record in fork ?? const <WindowsVersionRecord>[])
           if (record.available && _buildTag.hasMatch(record.tag))
             _buildTag.firstMatch(record.tag)!.group(1)!,
       };
@@ -85,11 +101,12 @@ class WindowsUpdateCatalog {
   ) {
     final tag = release['tag_name'];
     if (tag is! String || release['draft'] == true) return null;
-    final prerelease = release['prerelease'] == true;
     final build = _buildTag.firstMatch(tag);
-    if (repository == _official
-        ? prerelease || !_stableTag.hasMatch(tag)
-        : !prerelease || (build == null && !_previewTag.hasMatch(tag))) {
+    final isPreviewTag = build != null || _previewTag.hasMatch(tag);
+    final prerelease = release['prerelease'] == true || isPreviewTag;
+    if (repository == _official) {
+      if (prerelease || !_stableTag.hasMatch(tag)) return null;
+    } else if (!isPreviewTag) {
       return null;
     }
 

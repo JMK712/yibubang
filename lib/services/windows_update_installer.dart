@@ -196,7 +196,8 @@ class WindowsUpdateInstaller {
             .replaceAll(r'\', '/')
             .replaceFirst(RegExp(r'/$'), '');
         final parts = name.split('/');
-        if (entry.isSymbolicLink ||
+        if (_isUserDataPath(name) ||
+            entry.isSymbolicLink ||
             parts.any(_invalidPart) ||
             !paths.add(name.toLowerCase())) {
           throw const WindowsUpdateInstallException('安装包含有不安全或重复的路径。');
@@ -248,6 +249,14 @@ class WindowsUpdateInstaller {
         r'^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)',
         caseSensitive: false,
       ).hasMatch(part);
+
+  static bool _isUserDataPath(String path) =>
+      path.split('/').any((part) => part.toLowerCase() == '.dart_tool') ||
+      path.split('/').any((part) => part.toLowerCase() == 'questionbank') ||
+      RegExp(
+        r'\.(?:sqlite3?|db)(?:-(?:journal|wal|shm))?$',
+        caseSensitive: false,
+      ).hasMatch(p.basename(path));
 
   static bool _containsApp(String path) =>
       _appFiles.every((name) => File(p.join(path, name)).existsSync());
@@ -311,13 +320,64 @@ function Move-Entry($source, $destination, $isDirectory) {
   }
 }
 
+function Get-FileSha256($path) {
+  $algorithm = [Security.Cryptography.SHA256]::Create()
+  $stream = [IO.File]::OpenRead($path)
+  try {
+    return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
+  } finally {
+    $stream.Close()
+    $algorithm.Clear()
+  }
+}
+
 function Preserve-Entries($from, $to) {
   foreach ($entry in (Get-ChildItem -LiteralPath $from -Force)) {
     $destination = Join-Path $to $entry.Name
-    if (Test-Path -LiteralPath $destination) { continue }
+    if (Test-Path -LiteralPath $destination) {
+      $existing = Get-Item -LiteralPath $destination -Force
+      # Merge directories that exist in both bundles so user-created files
+      # nested below shipped folders survive. Changed package files win at
+      # collisions; identical files retain their original file entry below.
+      if ($entry.PSIsContainer -and
+          !$entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+          $existing.PSIsContainer -and
+          !$existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        Preserve-Entries $entry.FullName $destination
+      }
+      if (!$entry.PSIsContainer -and !$existing.PSIsContainer -and
+          !$entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+          !$existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+          $entry.Length -eq $existing.Length -and
+          (Get-FileSha256 $entry.FullName) -eq (Get-FileSha256 $destination)) {
+        # Preserve the original file when the shipped bytes are unchanged.
+        # This avoids replacing user timestamps and avoids unnecessary copies.
+        [IO.File]::Delete($destination)
+        [IO.File]::Move($entry.FullName, $destination)
+        $moves.Add(@{ Old = $entry.FullName; New = $destination; IsDirectory = $false })
+      }
+      continue
+    }
     Move-Entry $entry.FullName $destination $entry.PSIsContainer
     $moves.Add(@{ Old = $entry.FullName; New = $destination; IsDirectory = $entry.PSIsContainer })
   }
+}
+
+function Resolve-RestartDirectory($root, $requested) {
+  $rootFull = [IO.Path]::GetFullPath($root)
+  $requestedFull = [IO.Path]::GetFullPath($requested)
+  if ($requestedFull.Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+    return $rootFull
+  }
+  $prefix = $rootFull.TrimEnd('\') + '\'
+  if ($requestedFull.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+    $relative = $requestedFull.Substring($prefix.Length)
+    $inside = Join-Path $rootFull $relative
+    [IO.Directory]::CreateDirectory($inside) | Out-Null
+    return $inside
+  }
+  [IO.Directory]::CreateDirectory($requestedFull) | Out-Null
+  return $requestedFull
 }
 
 try {
@@ -327,6 +387,12 @@ try {
     $locked = $true
   }
   if (!$locked) { throw 'Another update is running.' }
+  $helperPath = [IO.Path]::GetFullPath((Get-Location).Path)
+  $targetPrefix = [IO.Path]::GetFullPath($target).TrimEnd('\') + '\'
+  if ($helperPath.Equals($target, [StringComparison]::OrdinalIgnoreCase) -or
+      $helperPath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The updater must run outside the installation directory.'
+  }
   $parent = [IO.Path]::GetDirectoryName($target)
   if ([IO.Path]::GetDirectoryName($work) -ine $parent -or
       [IO.Path]::GetFileName($work) -notlike '.yibubang-update-*' -or
@@ -350,12 +416,10 @@ try {
 
   [IO.Directory]::Move($target, $backup)
   $backedUp = $true
-  Preserve-Entries (Join-Path $backup 'data') (Join-Path $payload 'data')
   Preserve-Entries $backup $payload
   [IO.Directory]::Move($payload, $target)
   $activated = $true
-  $restart = [string]$config.restartDirectory
-  if (!(Test-Path -LiteralPath $restart -PathType Container)) { $restart = $target }
+  $restart = Resolve-RestartDirectory $target ([string]$config.restartDirectory)
   $process = Start-Process -FilePath $exe -WorkingDirectory $restart -PassThru
   if ($process.WaitForExit(5000)) { throw "The replacement exited during startup ($($process.ExitCode))." }
   $swapped = $true
@@ -374,8 +438,7 @@ try {
       if ($backedUp) { [IO.Directory]::Move($backup, $target) }
       [IO.File]::WriteAllText((Join-Path $target 'windows-update-error.txt'), $failure)
       if ($null -eq $old -or $old.HasExited) {
-        $restart = [string]$config.restartDirectory
-        if (!(Test-Path -LiteralPath $restart -PathType Container)) { $restart = $target }
+        $restart = Resolve-RestartDirectory $target ([string]$config.restartDirectory)
         Start-Process -FilePath $exe -WorkingDirectory $restart
       }
     } catch {

@@ -80,7 +80,10 @@ void main() {
             ]),
             '/repos/$_fork/releases' => _json([
               _release(_fork, published, dev: true),
-              _release(_fork, 'dev-v2.2.5-20261126.3', dev: true),
+              // Preview tags remain identified as prereleases even if the API
+              // metadata is absent or stale for clients following old builds.
+              _release(_fork, 'dev-v2.2.5-20261126.3'),
+              _release(_fork, 'v99.0.0', dev: true),
             ]),
             '/repos/$_fork/actions/workflows/windows.yml/runs' => _json({
               'workflow_runs': [
@@ -106,10 +109,30 @@ void main() {
       ]);
       expect(versions[1].source, WindowsReleaseSource.workflowArtifact);
       expect(versions[1].available, isTrue);
+      expect(versions[2].isPrerelease, isTrue);
       expect(versions[1].actionUri.path, '/$_fork/actions/runs/10/attempts/1');
       expect(versions.last.available, isFalse);
     },
   );
+
+  test('Dev feed remains available when the official feed is down', () async {
+    final catalog = WindowsUpdateCatalog(
+      client: MockClient((request) async {
+        if (request.url.path == '/repos/$_official/releases') {
+          return http.Response('unavailable', 503);
+        }
+        if (request.url.path == '/repos/$_fork/releases') {
+          return _json([_release(_fork, 'dev-build-v2.2.5-10.1', dev: true)]);
+        }
+        if (request.url.path.contains('/actions/workflows/')) {
+          return _json({'workflow_runs': []});
+        }
+        throw StateError('Unexpected request: ${request.url}');
+      }),
+    );
+    final versions = await catalog.fetch(dev: true);
+    expect(versions.map((item) => item.tag), ['dev-build-v2.2.5-10.1']);
+  });
 
   test('checksum sidecars must identify the selected ZIP', () async {
     const tag = 'v2.2.5';

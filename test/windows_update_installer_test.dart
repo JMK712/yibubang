@@ -19,6 +19,8 @@ List<int> _archive(List<int> exe, {String? extra}) {
   for (final file in _bundlePaths) {
     add('bundle/$file', [42]);
   }
+  add('bundle/data/flutter_assets/assets/default-theme.json', [42]);
+  add('bundle/data/flutter_assets/assets/unchanged.bin', [9]);
   if (extra != null) add(extra, [5]);
   return ZipEncoder().encode(archive)!;
 }
@@ -44,6 +46,10 @@ void main() {
       null,
       'bundle/data/../user.db',
       'bundle/data/a:stream',
+      'bundle/data/user_data.sqlite',
+      'bundle/.dart_tool/sqflite_common_ffi/databases/user_data.sqlite',
+      'bundle/data/QuestionBank/manifest.json',
+      'bundle/data/user_bank.sqlite',
     ]) {
       final bytes = _archive([2], extra: extra);
       await expectLater(
@@ -100,11 +106,41 @@ System.Threading.Thread.Sleep(6500);
 return 0;
 ''');
       final root = await _installRoot(scratch, old);
+      final runDirectory = Directory(p.join(root.path, 'profile', 'session'));
+      await runDirectory.create(recursive: true);
       final database = File(
-        p.join(root.path, '.dart_tool', 'user_data.sqlite'),
+        p.join(
+          runDirectory.path,
+          '.dart_tool',
+          'sqflite_common_ffi',
+          'databases',
+          'user_data.sqlite',
+        ),
       );
       await database.parent.create(recursive: true);
       await database.writeAsString('existing progress');
+      final nestedUserFile = File(
+        p.join(root.path, 'data', 'flutter_assets', 'assets', 'custom.json'),
+      );
+      await nestedUserFile.parent.create(recursive: true);
+      await nestedUserFile.writeAsString('custom settings');
+      final bundledFile = File(
+        p.join(
+          root.path,
+          'data',
+          'flutter_assets',
+          'assets',
+          'default-theme.json',
+        ),
+      );
+      await bundledFile.parent.create(recursive: true);
+      await bundledFile.writeAsBytes([1]);
+      final unchangedFile = File(
+        p.join(root.path, 'data', 'flutter_assets', 'assets', 'unchanged.bin'),
+      );
+      await unchangedFile.writeAsBytes([9]);
+      final unchangedTimestamp = DateTime(2001, 2, 3, 4, 5, 6);
+      await unchangedFile.setLastModified(unchangedTimestamp);
       final unknown = File(p.join(root.path, 'my-notes.txt'));
       await unknown.writeAsString('notes');
 
@@ -128,7 +164,7 @@ return 0;
           expectedSize: bytes.length,
           installDirectory: root,
           processId: -1,
-          workingDirectory: root.path,
+          workingDirectory: runDirectory.path,
         );
         return helper.exitCode;
       }
@@ -137,17 +173,35 @@ return 0;
       final exe = File(p.join(root.path, 'yibubang.exe'));
       expect(await exe.readAsBytes(), old);
       expect(await database.readAsString(), 'existing progress');
+      expect(await nestedUserFile.readAsString(), 'custom settings');
+      expect(await bundledFile.readAsBytes(), [1]);
+      expect(await unchangedFile.lastModified(), unchangedTimestamp);
       expect(await unknown.readAsString(), 'notes');
       expect(
         File(p.join(root.path, 'windows-update-error.txt')).existsSync(),
         isTrue,
       );
 
-      expect(await update(healthy), 0);
+      final updateError = File(p.join(root.path, 'windows-update-error.txt'));
+      if (await updateError.exists()) await updateError.delete();
+      final healthyExitCode = await update(healthy);
+      expect(
+        healthyExitCode,
+        0,
+        reason: await updateError.exists()
+            ? await updateError.readAsString()
+            : 'Updater exited without creating its failure report.',
+      );
       expect(await exe.readAsBytes(), healthy);
       expect(await database.readAsString(), 'existing progress');
+      expect(await nestedUserFile.readAsString(), 'custom settings');
+      expect(await bundledFile.readAsBytes(), [42]);
+      expect(await unchangedFile.lastModified(), unchangedTimestamp);
       expect(await unknown.readAsString(), 'notes');
-      expect(File(p.join(root.path, 'started.txt')).readAsStringSync(), 'new');
+      expect(
+        File(p.join(runDirectory.path, 'started.txt')).readAsStringSync(),
+        'new',
+      );
       // Wait for the scratch executable to exit before removing the fixture.
       await Future<void>.delayed(const Duration(seconds: 2));
     },
