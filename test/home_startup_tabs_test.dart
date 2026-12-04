@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -81,6 +84,44 @@ void main() {
       5,
     );
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Windows mouse and keyboard AI tab entry focus the composer', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await mount(tester);
+      final field = find.byKey(const ValueKey('ai_input'));
+      bool focused() => tester.widget<TextField>(field).focusNode!.hasFocus;
+
+      final rail = find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('AI 搜索'),
+      );
+      await tester.tap(rail, kind: PointerDeviceKind.mouse);
+      await pumpUntil(tester, () => field.evaluate().isNotEmpty && focused());
+      expect(focused(), isTrue);
+
+      await select(tester, '我的课程');
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(
+              const ValueKey('ai_input'),
+              skipOffstage: false,
+            ))
+            .focusNode!
+            .hasFocus,
+        isFalse,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+      await pumpUntil(tester, () => field.evaluate().isNotEmpty && focused());
+      expect(focused(), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('首次访问加载计划，反复切换保留已访问页面和课程展开状态', (tester) async {

@@ -59,7 +59,16 @@ const List<(String, String, IconData)> _medicalQuestionPool = [
 class AiSearchPage extends StatefulWidget {
   final AiSearchController? controller;
   final Future<void> Function(BuildContext, AiCitation)? openCitation;
-  const AiSearchPage({super.key, this.controller, this.openCitation});
+  final bool active;
+  final ValueListenable<int>? focusInputSignal;
+
+  const AiSearchPage({
+    super.key,
+    this.controller,
+    this.openCitation,
+    this.active = true,
+    this.focusInputSignal,
+  });
 
   @override
   State<AiSearchPage> createState() => _AiSearchPageState();
@@ -73,6 +82,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   final focus = FocusNode();
   int? editing;
   bool openingCitation = false;
+  bool _pendingFocusRequest = false;
 
   static const _citationsCollapsedKey = 'ai_search_citations_collapsed';
   // 记录参考资料折叠状态（默认不折叠，支持持久化存储）
@@ -116,6 +126,10 @@ class _AiSearchPageState extends State<AiSearchPage>
       curve: AppAnimation.curve,
     ));
     _entryController.forward();
+    widget.focusInputSignal?.addListener(_requestInputFocus);
+    if (widget.active && (widget.focusInputSignal?.value ?? 0) > 0) {
+      _requestInputFocus();
+    }
   }
 
   void _refreshSuggestions({bool useRandom = true}) {
@@ -151,7 +165,42 @@ class _AiSearchPageState extends State<AiSearchPage>
   }
 
   @override
+  void didUpdateWidget(covariant AiSearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusInputSignal != widget.focusInputSignal) {
+      oldWidget.focusInputSignal?.removeListener(_requestInputFocus);
+      widget.focusInputSignal?.addListener(_requestInputFocus);
+    }
+    if (!widget.active) {
+      _pendingFocusRequest = false;
+    } else {
+      _tryConsumePendingFocus();
+    }
+  }
+
+  void _requestInputFocus() {
+    if (!_desktopKeyboard) return;
+    _pendingFocusRequest = true;
+    _tryConsumePendingFocus();
+  }
+
+  void _tryConsumePendingFocus() {
+    if (!_pendingFocusRequest || !widget.active || ai.loading) return;
+    _pendingFocusRequest = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          widget.active &&
+          !ai.loading &&
+          ModalRoute.of(context)?.isCurrent != false &&
+          focus.canRequestFocus) {
+        focus.requestFocus();
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    widget.focusInputSignal?.removeListener(_requestInputFocus);
     ai.removeListener(_changed);
     if (widget.controller == null) ai.dispose();
     input.dispose();
@@ -165,6 +214,7 @@ class _AiSearchPageState extends State<AiSearchPage>
   void _changed() {
     if (!mounted) return;
     setState(() {});
+    _tryConsumePendingFocus();
   }
 
   Duration get duration => MediaQuery.disableAnimationsOf(context)
@@ -419,8 +469,12 @@ class _AiSearchPageState extends State<AiSearchPage>
     );
     if (selected != null && mounted) {
       await ai.select(selected);
+      if (!mounted) return;
       input.clear();
-      if (mounted) setState(() => editing = null);
+      setState(() => editing = null);
+      if (ai.session?.id == selected.id && ai.error == null) {
+        _requestInputFocus();
+      }
     }
   }
 
@@ -1122,6 +1176,7 @@ class _AiSearchPageState extends State<AiSearchPage>
                       controller: input,
                       focusNode: focus,
                       enabled: !ai.loading,
+                      canRequestFocus: widget.active,
                       minLines: 1,
                       maxLines: 5,
                       maxLength: 2000,

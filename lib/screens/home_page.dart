@@ -29,6 +29,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic> updateData = {}; // 更新信息
   // IndexedStack 会包装每个子页；全局键让导航重排/布局切换保留当前页面实例。
   final Map<String, GlobalKey> _tabKeys = {};
+  final ValueNotifier<int> _aiSearchFocusSignal = ValueNotifier<int>(0);
 
   // 当前应用版本号
   late String currentVersion;
@@ -46,6 +47,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _pageController.dispose();
+    _aiSearchFocusSignal.dispose();
     super.dispose();
   }
 
@@ -142,7 +144,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _withHomeShortcuts(List<BottomNavItem> items, Widget child) {
+  Widget _withHomeShortcuts(
+    List<BottomNavItem> items,
+    ValueChanged<int> selectTab,
+    Widget child,
+  ) {
     int? tabIndex(String id) {
       final index = items.indexWhere((item) => item.id == id);
       return index < 0 ? null : index;
@@ -156,7 +162,7 @@ class _HomePageState extends State<HomePage> {
         ShortcutAction.homeStatistics: tabIndex('statistics'),
         ShortcutAction.homeMyPage: tabIndex('profile'),
       },
-      onSelected: _onItemTapped,
+      onSelected: selectTab,
       child: child,
     );
   }
@@ -174,7 +180,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Widget _buildTabWidget(String id, {required bool active}) {
+  Widget _buildTabWidget(
+    String id, {
+    required bool active,
+    required bool selected,
+  }) {
     final key = _tabKeys.putIfAbsent(
       id,
       () => GlobalKey(debugLabel: 'tab_$id'),
@@ -184,7 +194,10 @@ class _HomePageState extends State<HomePage> {
         return _KeepAliveTab(
           key: key,
           active: active,
-          child: const AiSearchPage(),
+          child: AiSearchPage(
+            active: selected,
+            focusInputSignal: _aiSearchFocusSignal,
+          ),
         );
       case 'subjects':
         return _KeepAliveTab(
@@ -234,6 +247,13 @@ class _HomePageState extends State<HomePage> {
           });
         }
 
+        void selectTab(int index) {
+          _onItemTapped(index);
+          if (validItems[index].id == 'ai_search') {
+            _aiSearchFocusSignal.value++;
+          }
+        }
+
         final destinations = validItems.map((item) {
           return NavigationDestination(
             icon: item.id == 'ai_search'
@@ -265,18 +285,20 @@ class _HomePageState extends State<HomePage> {
             _buildTabWidget(
               validItems[i].id,
               active: !isDesktop || i == clampedIndex,
+              selected: i == clampedIndex,
             ),
         ];
 
         if (isDesktop) {
           return _withHomeShortcuts(
             validItems,
+            selectTab,
             Scaffold(
               body: Row(
                 children: [
                   NavigationRail(
                     selectedIndex: clampedIndex,
-                    onDestinationSelected: _onItemTapped,
+                    onDestinationSelected: selectTab,
                     groupAlignment: -1.0,
                     labelType: NavigationRailLabelType.all,
                     destinations: railDestinations,
@@ -293,6 +315,7 @@ class _HomePageState extends State<HomePage> {
 
         return _withHomeShortcuts(
           validItems,
+          selectTab,
           Scaffold(
             body: PageView(
               controller: _pageController,
@@ -301,7 +324,7 @@ class _HomePageState extends State<HomePage> {
             ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: clampedIndex,
-              onDestinationSelected: _onItemTapped,
+              onDestinationSelected: selectTab,
               destinations: destinations,
             ),
           ),
