@@ -59,6 +59,8 @@ class CourseSyncActions extends ChangeNotifier {
       const BankProgress(stage: '正在准备…'),
     );
     DialogRoute<void>? dialog;
+    String? bankId;
+    var smartSyncStarted = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!(prefs.getBool('loggedin') ?? false)) {
@@ -66,7 +68,8 @@ class CourseSyncActions extends ChangeNotifier {
         return;
       }
       final repository = QuestionBankRepository();
-      final bank = await repository.find(await repository.activeBankId());
+      bankId = await repository.activeBankId();
+      final bank = await repository.find(bankId);
       if (!context.mounted) return;
       if (bank == null || !bank.isInstalled) {
         messenger.showSnackBar(const SnackBar(content: Text('请先启用并下载题库')));
@@ -162,6 +165,7 @@ class CourseSyncActions extends ChangeNotifier {
           message = result.summary;
         case CourseSyncAction.smart:
           progress.value = const BankProgress(stage: '正在检查远端章节，只处理有变化的章节…');
+          smartSyncStarted = true;
           final result = await YkbBankSmartSyncService.instance.run(
             bank: bank,
             manual: true,
@@ -191,7 +195,16 @@ class CourseSyncActions extends ChangeNotifier {
           ),
         );
       }
-    } catch (error) {
+    } catch (error, stackTrace) {
+      if (!smartSyncStarted) {
+        unawaited(SyncDebugLog.instance.recordError(
+          area: '课程同步',
+          action: action.label,
+          error: error,
+          stackTrace: stackTrace,
+          context: {if (bankId != null) 'bank_id': bankId},
+        ));
+      }
       if (messenger.mounted) {
         messenger.showSnackBar(
           SnackBar(content: Text('${action.label}失败：$error')),
