@@ -27,7 +27,7 @@ async function hash(path) {
   return 'sha256:' + sum.digest('hex');
 }
 
-async function saveArchive(id, path, digest) {
+async function saveArchive(id, path, digest, validate) {
   // Keep the ZIP bytes intact on Windows as well; text redirection can corrupt them.
   const partial = path + '.partial-' + randomUUID();
   const child = spawn(cli, ['api', `repos/${repo}/actions/artifacts/${id}/zip`], {
@@ -44,6 +44,7 @@ async function saveArchive(id, path, digest) {
     ]);
     const actual = await hash(partial);
     if (actual !== digest) throw new Error(`Artifact ${id}: SHA-256 mismatch`);
+    validate(partial);
     await rename(partial, path);
   } finally {
     clearTimeout(timer);
@@ -52,18 +53,50 @@ async function saveArchive(id, path, digest) {
   }
 }
 
+const windowsArtifactName =
+  /^yibubang-windows-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\+(\d+)-([0-9a-f]{12})-r(\d+)$/;
+
+function identifyArtifact(item, target, sha) {
+  if (item.expired || item.workflow_run?.head_sha !== sha) return null;
+  if (target.platform === 'windows') {
+    const match = windowsArtifactName.exec(item.name);
+    if (match) {
+      const [, version, build, shortSha, attempt] = match;
+      if (shortSha !== sha.slice(0, 12)) return null;
+      return { item, version, build: Number(build), attempt: Number(attempt) };
+    }
+  }
+  return item.name === target.artifact ? { item, attempt: 0 } : null;
+}
+
+function verifyWindowsBuild(path, candidate, sha) {
+  if (!candidate.version) return;  // Legacy ZIPs do not contain build metadata.
+  const text = run('tar', ['-xOf', path, 'yibubang-build.json']).replace(/^\uFEFF/, '');
+  const info = JSON.parse(text);
+  if (info.platform !== 'windows' || info.version !== candidate.version ||
+      info.build !== candidate.build || info.sha !== sha) {
+    throw new Error('Windows build manifest does not match the selected artifact');
+  }
+}
+
 async function fetchArtifact(target, selected, out, sha) {
-  const { artifacts } = JSON.parse(gh('api', `repos/${repo}/actions/runs/${selected.databaseId}/artifacts`));
-  const entry = artifacts.find(item => item.name === target.artifact && !item.expired);
-  if (!entry || entry.workflow_run?.head_sha !== sha || !/^sha256:[0-9a-f]{64}$/.test(entry.digest ?? '')) {
+  const { artifacts } = JSON.parse(gh('api', `repos/${repo}/actions/runs/${selected.databaseId}/artifacts?per_page=100`));
+
+  const candidate = artifacts.map(item => identifyArtifact(item, target, sha))
+    .filter(Boolean).sort((a, b) => b.attempt - a.attempt)[0];
+  const entry = candidate?.item;
+  if (!entry || !/^sha256:[0-9a-f]{64}$/.test(entry.digest ?? '')) {
     throw new Error(`No verifiable ${target.artifact} in ${selected.url}`);
   }
-  const path = join(out, `yibubang-${target.platform}-${entry.id}.zip`);
+  const filename = candidate.version ? `${entry.name}.zip` : `yibubang-${target.platform}-${entry.id}.zip`;
+  const path = join(out, filename);
+  const validate = file => verifyWindowsBuild(file, candidate, sha);
   const current = await hash(path).catch(error => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (current !== entry.digest) await saveArchive(entry.id, path, entry.digest);
+  if (current !== entry.digest) await saveArchive(entry.id, path, entry.digest, validate);
+  else validate(path);
   console.log(`${target.platform}: ${path}\n  ${entry.digest}  ${selected.url}`);
   if (target.platform === 'android') {
     // Extract only the requested, known filename. Do not extract arbitrary archive members.

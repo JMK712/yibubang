@@ -40,8 +40,29 @@ jobs:
       - name: Build Windows app
         run: flutter build windows --release
 
+      - name: Write Windows build identity
+        id: windows_build
+        shell: pwsh
+        run: |
+          $line = Get-Content -LiteralPath pubspec.yaml | Where-Object { $_ -match '^version:\s*' }
+          if ($line -notmatch '^version:\s*(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)\+(\d+)\s*$') {
+            throw 'Expected a Flutter version and build number in pubspec.yaml'
+          }
+          $version = $Matches[1]
+          $build = [int]$Matches[2]
+          $sha = $env:GITHUB_SHA
+          $dir = 'build/windows/x64/runner/Release'
+          if (!(Test-Path -LiteralPath "$dir/yibubang.exe" -PathType Leaf)) {
+            throw 'Windows executable not found'
+          }
+          $metadata = [ordered]@{ version = $version; build = $build; sha = $sha; platform = 'windows' }
+          $metadata | ConvertTo-Json -Compress | Set-Content -LiteralPath "$dir/yibubang-build.json" -Encoding utf8
+          $name = "yibubang-windows-v$version+$build-$($sha.Substring(0,12))-r$env:GITHUB_RUN_ATTEMPT"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yibubang-windows-release
+          name: ${{ steps.windows_build.outputs.name }}
           path: build/windows/x64/runner/Release/
+          if-no-files-found: error
