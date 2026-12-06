@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'screens/home_page.dart';
 import 'common/app_shapes.dart';
 import 'common/app_strings.dart';
+import 'common/question_wheel_settings.dart';
 import 'common/shortcut_config.dart';
 import 'db/settings.dart';
 import 'repositories/question_bank_repository.dart';
@@ -92,6 +93,7 @@ Future main() async {
   await initSettings();
   await ReadingLayoutController.instance.load();
   await ShortcutConfig.load();
+  await QuestionWheelSettings.instance.load();
   await ThemeController.instance.recoverTheme();
   await FontController.instance.load();
   debugPrint('[startup] initSettings 完成(${swStartup.elapsedMilliseconds}ms)');
