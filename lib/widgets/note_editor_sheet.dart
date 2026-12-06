@@ -60,9 +60,12 @@ Future<void> showNoteEditorSheet(
   );
   final List<NoteImage> images = List.from(existingNote?.images ?? []);
 
+  final title = existingNote == null ? '写笔记' : '编辑笔记';
+  final showInlineHeader = !isDesktopLayout(context);
+
   await showAdaptiveModalSheet<void>(
     context: context,
-    title: existingNote == null ? '写笔记' : '编辑笔记',
+    title: title,
     builder: (bottomSheetContext) {
       return StatefulBuilder(
         builder: (ctx, setSheetState) {
@@ -79,23 +82,25 @@ Future<void> showNoteEditorSheet(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        existingNote == null ? '写笔记' : '编辑笔记',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
+                  if (showInlineHeader) ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
                     controller: textController,
                     maxLines: 5,
