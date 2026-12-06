@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -653,6 +654,41 @@ class CommentItem extends StatelessWidget {
     }
   }
 
+  Widget _commentMenuGestures(Widget child, VoidCallback openMenu) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTap: openMenu,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        supportedDevices: const {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.stylus,
+          PointerDeviceKind.invertedStylus,
+        },
+        onTap: openMenu,
+        child: child,
+      ),
+    );
+  }
+
+  Widget _commentBody(Comment entry, BuildContext context) {
+    final text = Text(entry.content, style: const TextStyle(fontSize: 16));
+    final selectable = switch (defaultTargetPlatform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    if (!selectable) return text;
+
+    // Give comment actions priority for right clicks and taps, while leaving
+    // primary mouse drags to the selection region.
+    return SelectionArea(
+      contextMenuBuilder: null,
+      child: _commentMenuGestures(text, () => _showOptions(context, comment)),
+    );
+  }
+
   Widget _commentContent(Comment comment, BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -693,7 +729,7 @@ class CommentItem extends StatelessWidget {
         // 如果是回复，则先显示引用的原评论内容
         _getReplyComment(comment, context),
         // 评论内容
-        Text(comment.content, style: const TextStyle(fontSize: 16)),
+        _commentBody(comment, context),
         // 如果有图像，则显示图像
         if (comment.imgWatermark.isNotEmpty)
           InkWell(
@@ -850,22 +886,12 @@ class CommentItem extends StatelessWidget {
                 : BorderSide.none,
           ),
           margin: const EdgeInsets.all(8.0),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onSecondaryTap: showOptions,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              supportedDevices: const {
-                PointerDeviceKind.touch,
-                PointerDeviceKind.stylus,
-                PointerDeviceKind.invertedStylus,
-              },
-              onTap: showOptions,
-              child: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: _commentContent(comment, context),
-              ),
+          child: _commentMenuGestures(
+            Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: _commentContent(comment, context),
             ),
+            showOptions,
           ),
         ),
       ),

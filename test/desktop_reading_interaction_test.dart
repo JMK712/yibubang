@@ -179,6 +179,71 @@ void main() {
     );
   }
 
+  testWidgets('comment body supports partial mouse selection and Ctrl+C', (
+    tester,
+  ) async {
+    const content = 'alpha beta gamma delta epsilon zeta eta theta';
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommentItem(
+            comment: Comment.fromJson({'id': 'selectable', 'content': content}),
+            question: question,
+          ),
+        ),
+      ),
+    );
+    final text = find.text(content);
+    final bounds = tester.getRect(text);
+    final start = Offset(bounds.left + 1, bounds.center.dy);
+    final mouse = await tester.startGesture(
+      start,
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.moveTo(start + const Offset(48, 0));
+    await tester.pump();
+    await mouse.moveTo(start + const Offset(180, 0));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(copied, startsWith('alpha'));
+    expect(copied, isNot(content));
+
+    final rightClick = await tester.startGesture(
+      start + const Offset(75, 0),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await rightClick.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+    final sheet = find.byType(BottomSheet);
+    Navigator.of(tester.element(sheet)).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(text, kind: PointerDeviceKind.touch);
+    await tester.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+  }, variant: TargetPlatformVariant({TargetPlatform.windows}));
+
   testWidgets('comment options use right click, retaining touch tap', (
     tester,
   ) async {
